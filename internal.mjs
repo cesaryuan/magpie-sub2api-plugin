@@ -455,7 +455,18 @@ function checkinStatus(data) {
   const min = data.reward_min, max = data.reward_max;
   if (typeof min !== 'number' || !Number.isFinite(min) || min < 0) return null;
   if (typeof max !== 'number' || !Number.isFinite(max) || max < min) return null;
-  return data;
+  return { ...data, doneFirst: false };
+}
+function siteCheckinStatus(data) {
+  if (!isObject(data) || typeof data.checked_in !== 'boolean') return null;
+  const reward = data.reward;
+  if (typeof reward !== 'number' || !Number.isFinite(reward) || reward < 0) return null;
+  return {
+    enabled: reward > 0,
+    checked_in_today: data.checked_in,
+    reward_amount: data.checked_in === true ? reward : undefined,
+    doneFirst: true
+  };
 }
 const creditValue = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 const withCredit = (result, credit) => credit === undefined ? result : { ...result, credit };
@@ -486,21 +497,53 @@ function claimData(data) {
   if (typeof data.message !== 'string' || !data.message.trim()) return null;
   return { reward };
 }
-async function rereadCheckin(auth, opts) {
+function siteClaimData(data) {
+  if (!isObject(data) || typeof data.checked_in !== 'boolean' || data.checked_in !== true) return null;
+  const reward = data.reward;
+  if (typeof reward !== 'number' || !Number.isFinite(reward) || reward < 0) return null;
+  return { reward };
+}
+const PRO_CHECKIN = { path: CHECKIN_STATUS_PATH, parseStatus: checkinStatus, parseClaim: claimData };
+const SITE_CHECKIN = { path: CHECKIN_PATH, parseStatus: siteCheckinStatus, parseClaim: siteClaimData };
+const statusUnsupported = (error) => error instanceof ApiError && (error.status === 404 || error.status === 405);
+async function readCheckinStatus(auth, opts) {
+  let current;
+  try { current = await ensureSession(auth, opts); } catch (error) { return { failure: checkinFailure(error, 'status') }; }
+  try {
+    const result = await authenticatedRequest(current, CHECKIN_STATUS_PATH, opts);
+    const status = checkinStatus(result.data);
+    return status
+      ? { source: PRO_CHECKIN, status, auth: result.auth }
+      : { failure: { outcome: 'failed', message: 'Check-in status was malformed.' } };
+  } catch (error) {
+    if (!statusUnsupported(error)) return { failure: checkinFailure(error, 'status') };
+  }
+  try {
+    const result = await authenticatedRequest(current, CHECKIN_PATH, opts);
+    const status = siteCheckinStatus(result.data);
+    return status
+      ? { source: SITE_CHECKIN, status, auth: result.auth }
+      : { failure: { outcome: 'failed', message: 'Check-in status was malformed.' } };
+  } catch (error) {
+    return { failure: checkinFailure(error, 'status') };
+  }
+}
+async function rereadCheckin(auth, opts, source) {
   let data;
-  try { data = (await authenticatedRequest(auth, CHECKIN_STATUS_PATH, opts)).data; } catch { return null; }
-  const status = checkinStatus(data);
+  try { data = (await authenticatedRequest(auth, source.path, opts)).data; } catch { return null; }
+  const status = source.parseStatus(data);
   if (!status || status.checked_in_today !== true) return null;
   return withCredit({ outcome: 'done', message: 'Check-in completed; the server shows today as already signed in.' }, creditValue(status.reward_amount));
 }
+const doneFromStatus = (status) => withCredit({ outcome: 'done', message: 'Already checked in today.' }, creditValue(status.reward_amount));
 export async function checkinOnce(auth, opts = {}) {
   const signal = withBudget(opts.signal, CHECKIN_BUDGET), scoped = { ...opts, signal };
-  let current = auth, status;
-  try { const result = await authenticatedRequest(auth, CHECKIN_STATUS_PATH, scoped); current = result.auth; status = checkinStatus(result.data); }
-  catch (error) { return checkinFailure(error, 'status'); }
-  if (!status) return { outcome: 'failed', message: 'Check-in status was malformed.' };
+  const read = await readCheckinStatus(auth, scoped);
+  if (read.failure) return read.failure;
+  const { source, status } = read, current = read.auth;
+  if (status.checked_in_today === true && status.doneFirst === true) return doneFromStatus(status);
   if (status.enabled !== true) return { outcome: 'ineligible', message: 'Daily check-in is disabled for this account.' };
-  if (status.checked_in_today === true) return withCredit({ outcome: 'done', message: 'Already checked in today.' }, creditValue(status.reward_amount));
+  if (status.checked_in_today === true) return doneFromStatus(status);
   let response;
   try { response = await authenticatedRequest(current, CHECKIN_PATH, { ...scoped, method: 'POST', body: undefined }); } catch (error) {
     if (error instanceof ApiError && error.status === 409 && error.serverCode === 409 && error.reason === 'already_done') {
@@ -508,11 +551,11 @@ export async function checkinOnce(auth, opts = {}) {
     }
     const failed = checkinFailure(error, 'claim');
     if (!ambiguousMutation(error) || failed.signIn) return failed;
-    return await rereadCheckin(current, scoped) || { outcome: 'failed', message: 'Check-in could not be confirmed.' };
+    return await rereadCheckin(current, scoped, source) || { outcome: 'failed', message: 'Check-in could not be confirmed.' };
   }
-  const claimed = claimData(response.data);
+  const claimed = source.parseClaim(response.data);
   if (claimed) return { outcome: 'claimed', credit: claimed.reward, message: 'Check-in claimed.' };
-  return await rereadCheckin(response.auth, scoped) || { outcome: 'failed', message: 'Check-in was not confirmed by the server.' };
+  return await rereadCheckin(response.auth, scoped, source) || { outcome: 'failed', message: 'Check-in was not confirmed by the server.' };
 }
 function usageError(error) {
   const err = error instanceof ApiError ? error : null;

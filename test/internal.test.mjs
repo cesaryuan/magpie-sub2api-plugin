@@ -108,6 +108,14 @@ function checkinStatus(overrides = {}) {
   };
 }
 
+function siteCheckinStatus(overrides = {}) {
+  return {
+    checked_in: false,
+    reward: 0.5,
+    ...overrides
+  };
+}
+
 test('accountInfo and meta field reader are safe for flat and nested auth records', () => {
   assert.equal(ID, 'sub2api');
   const nested = accountInfo(nestedAuth(), 'Custom Label');
@@ -528,10 +536,11 @@ test('check-in malformed booleans and error statuses never POST', async () => {
   assert.equal(result.outcome, 'failed');
   assert.equal(q.calls.length, 1);
 
-  q = queue(rejection(404, { code: 1, message: 'NOT_FOUND' }));
+  q = queue(rejection(404, { code: 1, message: 'NOT_FOUND' }), rejection(404, { code: 1, message: 'NOT_FOUND' }));
   result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
   assert.equal(result.outcome, 'ineligible');
-  assert.equal(q.calls.length, 1);
+  assert.equal(q.calls.length, 2);
+  assert.ok(!q.calls.some((call) => call.init.method === 'POST'));
 });
 
 test('check-in status HTML is a failure, not success or a claim', async () => {
@@ -656,6 +665,203 @@ test('check-in incomplete claim fields are not claimed and may only settle as do
     assert.equal(q.calls.length, 3);
     assert.equal(q.calls.filter((call) => call.init.method === 'POST').length, 1);
   }
+});
+
+test('check-in status falls back only on 404/405 to the site GET route', async () => {
+  for (const status of [404, 405]) {
+    const q = queue(
+      rejection(status, { code: 1, message: status === 404 ? 'NOT_FOUND' : 'METHOD_NOT_ALLOWED' }),
+      envelope(siteCheckinStatus({ checked_in: false, reward: 0 }))
+    );
+    const result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+    assert.equal(result.outcome, 'ineligible');
+    assert.deepEqual(q.calls.map((call) => new URL(call.url).pathname), [
+      '/api/v1/redeem/checkin/status',
+      '/api/v1/redeem/checkin'
+    ]);
+    assert.deepEqual(q.calls.map((call) => call.init.method), ['GET', 'GET']);
+    assert.equal(q.calls[1].init.body, undefined);
+  }
+
+  const noCreds = nestedAuth({ refreshToken: undefined, password: undefined });
+  let q = queue(rejection(401, { code: 1, message: 'expired' }));
+  let result = await checkinOnce(noCreds, { fetchImpl: q.fetchImpl });
+  assert.equal(result.signIn, 'expired');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(rejection(403, { code: 1, message: 'DAILY_CHECKIN_ROLE_FORBIDDEN' }));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'ineligible');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(rejection(429, { code: 1, message: 'RATE_LIMIT' }));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(rejection(500, { code: 1, message: 'boom' }));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(new TypeError('offline'));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(envelope({ enabled: true, checked_in_today: false }));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(q.calls.length, 1);
+
+  q = queue(rejection(200, { code: 1, message: 'CAPTCHA_REQUIRED' }));
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'captcha');
+  assert.equal(q.calls.length, 1);
+});
+
+test('check-in site fallback disabled and already done statuses never POST', async () => {
+  let q = queue(
+    rejection(404, { code: 1, message: 'NOT_FOUND' }),
+    envelope(siteCheckinStatus({ checked_in: false, reward: 0 }))
+  );
+  let result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'ineligible');
+  assert.equal(q.calls.length, 2);
+  assert.ok(!q.calls.some((call) => call.init.method === 'POST'));
+
+  for (const reward of [0, 0.35]) {
+    q = queue(
+      rejection(404, { code: 1, message: 'NOT_FOUND' }),
+      envelope(siteCheckinStatus({ checked_in: true, reward }))
+    );
+    result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+    assert.equal(result.outcome, 'done');
+    assert.equal(result.credit, reward);
+    assert.equal(q.calls.length, 2);
+    assert.ok(!q.calls.some((call) => call.init.method === 'POST'));
+  }
+});
+
+test('check-in site fallback claims only a confirmed site success', async () => {
+  const q = queue(
+    rejection(404, { code: 1, message: 'NOT_FOUND' }),
+    envelope(siteCheckinStatus({ checked_in: false, reward: 0.5 })),
+    envelope({ checked_in: true, reward: 0.25 })
+  );
+  const result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'claimed');
+  assert.equal(result.credit, 0.25);
+  assert.equal(q.calls.length, 3);
+  assert.deepEqual(q.calls.map((call) => new URL(call.url).pathname), [
+    '/api/v1/redeem/checkin/status',
+    '/api/v1/redeem/checkin',
+    '/api/v1/redeem/checkin'
+  ]);
+  assert.deepEqual(q.calls.map((call) => call.init.method), ['GET', 'GET', 'POST']);
+  assert.equal(q.calls[2].init.body, undefined);
+  assert.equal(q.calls[2].init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.equal(Object.hasOwn(q.calls[2].init.headers, 'content-type'), false);
+  assert.equal(q.calls.filter((call) => call.init.method === 'POST').length, 1);
+});
+
+test('check-in site fallback malformed status shapes never POST', async () => {
+  const nonFinite = new Response('{"code":0,"data":{"checked_in":false,"reward":1e999}}', {
+    status: 200, headers: { 'content-type': 'application/json' }
+  });
+  const cases = [
+    envelope({ checked_in: 'false', reward: 0.5 }),
+    envelope({ checked_in: 1, reward: 0.5 }),
+    envelope({ reward: 0.5 }),
+    envelope({ checked_in: false }),
+    envelope({ checked_in: false, reward: null }),
+    envelope({ checked_in: false, reward: '0.5' }),
+    envelope({ checked_in: false, reward: -1 }),
+    envelope({ checked_in: false, reward: NaN }),
+    nonFinite
+  ];
+  for (const status of cases) {
+    const q = queue(rejection(404, { code: 1, message: 'NOT_FOUND' }), status);
+    const result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+    assert.equal(result.outcome, 'failed');
+    assert.equal(result.credit, undefined);
+    assert.equal(q.calls.length, 2);
+    assert.ok(!q.calls.some((call) => call.init.method === 'POST'));
+  }
+});
+
+test('check-in site fallback failures never POST', async () => {
+  const cases = [
+    { fallback: rejection(404, { code: 1, message: 'NOT_FOUND' }), outcome: 'ineligible', auth: nestedAuth() },
+    { fallback: rejection(401, { code: 1, message: 'expired' }), outcome: 'failed', signIn: 'expired', auth: nestedAuth({ refreshToken: undefined, password: undefined }) },
+    { fallback: rejection(403, { code: 1, message: 'DAILY_CHECKIN_ROLE_FORBIDDEN' }), outcome: 'ineligible', auth: nestedAuth() },
+    { fallback: rejection(429, { code: 1, message: 'RATE_LIMIT' }), outcome: 'failed', auth: nestedAuth() },
+    { fallback: rejection(500, { code: 1, message: 'boom' }), outcome: 'failed', auth: nestedAuth() },
+    { fallback: new TypeError('offline'), outcome: 'failed', auth: nestedAuth() }
+  ];
+  for (const { fallback, outcome, signIn, auth } of cases) {
+    const q = queue(rejection(404, { code: 1, message: 'NOT_FOUND' }), fallback);
+    const result = await checkinOnce(auth, { fetchImpl: q.fetchImpl });
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.signIn, signIn);
+    assert.equal(q.calls.length, 2);
+    assert.ok(!q.calls.some((call) => call.init.method === 'POST'));
+  }
+});
+
+test('check-in site fallback ambiguous POST rereads the selected site route once', async () => {
+  const status = () => envelope(siteCheckinStatus({ checked_in: false, reward: 0.5 }));
+  const cases = [
+    new TypeError('socket closed after send'),
+    rejection(500, { code: 1, message: 'ambiguous' }),
+    envelope({}),
+    envelope({ checked_in: false, reward: 0.2 }),
+    envelope({ checked_in: true, reward: '0.3' })
+  ];
+  for (const post of cases) {
+    const q = queue(
+      rejection(404, { code: 1, message: 'NOT_FOUND' }),
+      status(),
+      post,
+      envelope(siteCheckinStatus({ checked_in: true, reward: 0.3 }))
+    );
+    const result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+    assert.equal(result.outcome, 'done');
+    assert.equal(result.credit, 0.3);
+    assert.equal(q.calls.length, 4);
+    assert.equal(q.calls.filter((call) => call.init.method === 'POST').length, 1);
+    assert.deepEqual(q.calls.map((call) => new URL(call.url).pathname), [
+      '/api/v1/redeem/checkin/status',
+      '/api/v1/redeem/checkin',
+      '/api/v1/redeem/checkin',
+      '/api/v1/redeem/checkin'
+    ]);
+    assert.deepEqual(q.calls.map((call) => call.init.method), ['GET', 'GET', 'POST', 'GET']);
+  }
+
+  let q = queue(
+    rejection(404, { code: 1, message: 'NOT_FOUND' }),
+    status(),
+    envelope({ checked_in: false, reward: 0.2 }),
+    envelope(siteCheckinStatus({ checked_in: false, reward: 0.5 }))
+  );
+  let result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(result.credit, undefined);
+  assert.equal(q.calls.length, 4);
+  assert.equal(q.calls.filter((call) => call.init.method === 'POST').length, 1);
+
+  q = queue(
+    rejection(404, { code: 1, message: 'NOT_FOUND' }),
+    status(),
+    new TypeError('socket closed'),
+    envelope({ checked_in: true })
+  );
+  result = await checkinOnce(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.outcome, 'failed');
+  assert.equal(result.credit, undefined);
+  assert.equal(q.calls.length, 4);
+  assert.equal(q.calls.filter((call) => call.init.method === 'POST').length, 1);
 });
 
 test('check-in expired session reports signIn expired without POST', async () => {
