@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-sub2api",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sub2API site accounts, model provider, balance and Pro daily check-in for Magpie",
   "type": "module",
   "main": "./index.mjs",

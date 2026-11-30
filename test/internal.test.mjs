@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ID, ApiError, normalizeSite, request, login, ensureSession,
-  authenticatedRequest, checkinOnce, usageOnce, accountInfo, meta, readModelKey
+  authenticatedRequest, checkinOnce, usageOnce, accountInfo, meta, readModelKey,
+  readKeyList, readAvailableGroups, createApiKey, deleteApiKey, savedApiKeys,
+  savedKeyRecords
 } from '../internal.mjs';
 
 const SITE = 'https://api.example.test';
@@ -1098,4 +1100,180 @@ test('readModelKey errors never echo a rejected key', async () => {
     assert.equal(error.code, 'no_valid_key');
     return true;
   });
+});
+
+test('readKeyList returns all keys with safe group metadata and keeps unusable rows', async () => {
+  const q = queue(envelope(keysPayload([
+    keyItem({ id: 11, status: 'inactive', group: { id: 10, name: 'Group One', platform: 'anthropic' } }),
+    keyItem({ id: 12, key: 'sk-synthetic-usable', group: { id: 10, name: 'Group One', platform: 'anthropic' } }),
+    keyItem({ id: 13, key: 'sk-synthetic-masked-****' })
+  ])));
+  const result = await readKeyList(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.equal(result.keys.length, 3);
+  assert.equal(result.keys[0].id, 12);
+  assert.equal(result.keys[0].usable, true);
+  assert.equal(result.keys[0].groupId, 10);
+  assert.equal(result.keys[0].groupName, 'Group One');
+  assert.equal(result.keys[1].id, 11);
+  assert.equal(result.keys[1].usable, false);
+  assert.equal(result.keys[2].key, null);
+  assert.equal(result.auth.metadata.accessToken, TOKEN);
+  assert.equal(q.calls.length, 1);
+});
+
+test('readAvailableGroups parses the flat available-group array and rejects unsupported shapes', async () => {
+  const q = queue(envelope([
+    { id: 10, name: 'Group One', platform: 'anthropic', status: 'active' },
+    { id: 'g2', name: 'Group Two', platform: 'openai', status: 'active' },
+    { id: 10, name: 'Duplicate', platform: 'openai', status: 'active' },
+    { id: 30, name: 'Disabled', platform: 'openai', status: 'inactive' },
+    { id: null, name: 'No id', platform: 'openai' }
+  ]));
+  const result = await readAvailableGroups(nestedAuth(), { fetchImpl: q.fetchImpl });
+  assert.deepEqual(result.groups, [
+    { id: 10, name: 'Group One', platform: 'anthropic' },
+    { id: 'g2', name: 'Group Two', platform: 'openai' }
+  ]);
+  assert.equal(q.calls[0].url, `${SITE}/api/v1/groups/available`);
+
+  for (const response of [
+    envelope({ unexpected: [{ id: 1, name: 'Nested', platform: 'openai' }] }),
+    rejection(404, { code: 1, message: 'NOT_FOUND' })
+  ]) {
+    const bad = queue(response);
+    try {
+      await readAvailableGroups(nestedAuth(), { fetchImpl: bad.fetchImpl });
+      assert.fail('expected group parsing to fail');
+    } catch (error) {
+      assert.equal(error.code, 'groups_unsupported');
+    }
+  }
+});
+
+test('createApiKey sends only name and group_id and validates local input', async () => {
+  const q = queue(envelope({ id: 12, key: 'sk-synthetic-created' }));
+  const result = await createApiKey(nestedAuth(), { name: '  New key  ', groupId: 10 }, { fetchImpl: q.fetchImpl });
+  assert.equal(result.name, 'New key');
+  assert.equal(result.groupId, 10);
+  assert.equal(q.calls.length, 1);
+  assert.equal(q.calls[0].url, `${SITE}/api/v1/keys`);
+  assert.equal(q.calls[0].init.method, 'POST');
+  assert.equal(q.calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(q.calls[0].init.body), { name: 'New key', group_id: 10 });
+
+  const empty = queue();
+  for (const input of [{ name: '', groupId: 10 }, { name: 'Name', groupId: null }, { name: 'Name', groupId: 'bad group' }]) {
+    await assert.rejects(createApiKey(nestedAuth(), input, { fetchImpl: empty.fetchImpl }), (error) => {
+      assert.ok(error instanceof ApiError);
+      return true;
+    });
+  }
+  assert.equal(empty.calls.length, 0);
+});
+
+test('deleteApiKey uses DELETE and accepts an empty 204 without echoing the id', async () => {
+  const q = queue(new Response(null, { status: 204 }));
+  const result = await deleteApiKey(nestedAuth(), 12, { fetchImpl: q.fetchImpl });
+  assert.equal(result.data, null);
+  assert.equal(q.calls.length, 1);
+  assert.equal(q.calls[0].url, `${SITE}/api/v1/keys/12`);
+  assert.equal(q.calls[0].init.method, 'DELETE');
+  assert.equal(q.calls[0].init.headers.authorization, `Bearer ${TOKEN}`);
+
+  const invalid = queue();
+  await assert.rejects(deleteApiKey(nestedAuth(), '../admin', { fetchImpl: invalid.fetchImpl }), (error) => {
+    assert.equal(error.code, 'invalid_key_id');
+    assert.ok(!error.message.includes('../admin'));
+    return true;
+  });
+  assert.equal(invalid.calls.length, 0);
+});
+
+test('savedApiKeys upgrades legacy auth and filters unsafe or expired metadata keys', () => {
+  const legacy = savedApiKeys(nestedAuth());
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].key, 'MODEL-KEY-DO-NOT-TOUCH');
+  assert.equal(legacy[0].usable, true);
+  assert.equal(legacy[0].active, true);
+
+  const auth = nestedAuth({
+    apiKeyId: 12,
+    apiKeys: [
+      { id: 11, key: 'sk-synthetic-old', platform: 'anthropic', groupId: 10, unlimited: true, remaining: 0 },
+      { id: 12, key: 'sk-synthetic-active', platform: 'openai', groupId: 20, unlimited: false, remaining: 5 },
+      { id: 13, key: 'sk-synthetic-expired', expiresAt: '2020-01-02T03:04:05Z', unlimited: true },
+      { id: 14, key: 'sk-synthetic-masked-****' },
+      { id: '../bad', key: 'sk-synthetic-bad-id', unlimited: true }
+    ]
+  });
+  auth.key = 'sk-synthetic-active';
+  const keys = savedApiKeys(auth);
+  assert.deepEqual(keys.map((key) => key.id), [12, 11]);
+  assert.equal(keys[0].active, true);
+  assert.equal(keys[0].groupId, 20);
+  assert.equal(keys[1].platform, 'anthropic');
+
+  const records = savedKeyRecords([
+    { id: 11, key: 'sk-old', platform: 'anthropic', groupId: 10, unlimited: true, remaining: 0 },
+    { id: 12, key: 'sk-active', platform: 'openai', groupId: 20, unlimited: false, remaining: 5 }
+  ], 12);
+  assert.deepEqual(records.map((record) => record.id), [12, 11]);
+  assert.equal(JSON.stringify(records).includes('MODEL-KEY-DO-NOT-TOUCH'), false);
+  assert.equal(records[0].active, true);
+});
+
+test('key mutation errors never echo raw keys or names', async () => {
+  const secret = 'RAW-CREATE-MARKER-SECRET';
+  const q = queue(rejection(400, { code: 1, message: secret }));
+  await assert.rejects(createApiKey(nestedAuth(), { name: 'Safe name', groupId: 10 }, { fetchImpl: q.fetchImpl }), (error) => {
+    assertSafe(error, [secret]);
+    return true;
+  });
+
+  const del = queue(rejection(500, { code: 1, message: secret }));
+  await assert.rejects(deleteApiKey(nestedAuth(), 12, { fetchImpl: del.fetchImpl }), (error) => {
+    assertSafe(error, [secret]);
+    return true;
+  });
+});
+
+test('savedKeyRecords caps stored keys at MAX_SAVED_KEYS and keeps the active key first', () => {
+  const keys = Array.from({ length: 40 }, (_, index) => ({
+    id: index + 1,
+    key: `sk-synthetic-capped-${index + 1}`,
+    platform: 'openai',
+    groupId: 1,
+    unlimited: true,
+    remaining: 0
+  }));
+  const records = savedKeyRecords(keys, 39);
+  assert.equal(records.length, 32);
+  assert.equal(records[0].id, 39);
+});
+
+test('savedApiKeys never resurrects auth.key when an apiKeys array exists', () => {
+  const empty = nestedAuth({ apiKeys: [] });
+  empty.key = 'sk-synthetic-should-not-resurrect';
+  assert.deepEqual(savedApiKeys(empty), []);
+
+  const expired = nestedAuth({
+    apiKeys: [{ id: 11, key: 'sk-synthetic-expired-active', unlimited: true, remaining: 0, expiresAt: '2020-01-02T03:04:05Z' }]
+  });
+  expired.key = 'sk-synthetic-expired-active';
+  assert.deepEqual(savedApiKeys(expired), []);
+});
+
+test('create and delete mutations do not replay after a 401', async () => {
+  for (const [name, run] of [
+    ['create', (opts) => createApiKey(nestedAuth(), { name: 'Synthetic', groupId: 10 }, opts)],
+    ['delete', (opts) => deleteApiKey(nestedAuth(), 12, opts)]
+  ]) {
+    const q = queue(rejection(401, { code: 1, message: 'expired' }));
+    await assert.rejects(run({ fetchImpl: q.fetchImpl }), (error) => {
+      assertSafe(error);
+      assert.equal(error.code, 'session_expired');
+      return true;
+    });
+    assert.equal(q.calls.length, 1, `${name} must not replay`);
+  }
 });

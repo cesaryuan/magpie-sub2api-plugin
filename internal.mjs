@@ -2,10 +2,12 @@
 export const ID = 'sub2api';
 const LOGIN_PATH = '/api/v1/auth/login', REFRESH_PATH = '/api/v1/auth/refresh', ME_PATH = '/api/v1/auth/me';
 const CHECKIN_STATUS_PATH = '/api/v1/redeem/checkin/status', CHECKIN_PATH = '/api/v1/redeem/checkin';
-const KEYS_PATH = '/api/v1/keys';
+const KEYS_PATH = '/api/v1/keys', GROUPS_PATH = '/api/v1/groups/available';
 const CRED_FIELDS = ['site', 'email', 'username', 'password', 'accessToken', 'refreshToken', 'expiresAt'];
 const DEFAULT_TIMEOUT = 10_000, CHECKIN_BUDGET = 24_000, USAGE_BUDGET = 24_000, KEYS_BUDGET = 20_000;
+const GROUPS_BUDGET = 15_000, MUTATION_BUDGET = 20_000;
 const MAX_BODY = 2 * 1024 * 1024, KEYS_PAGE_SIZE = 100, KEYS_MAX_PAGES = 10;
+export const MAX_SAVED_KEYS = 32;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
@@ -215,6 +217,7 @@ export async function request(site, path, opts = {}) {
       const serverCode = Number.isInteger(parsed?.code) ? parsed.code : undefined;
       throw new ApiError('http_error', httpMessage(status, reason), { status, reason, serverCode });
     }
+    if (opts.allowEmpty === true && (status === 204 || !text.trim())) return null;
     if (/html/i.test(contentType)) throw new ApiError('invalid_response', 'The server returned an unsupported response.', { status, reason: 'unsupported' });
     const parsed = parseJson(text);
     if (!parsed) throw new ApiError('invalid_response', 'The server returned an invalid response.', { status, reason: 'malformed' });
@@ -351,13 +354,16 @@ export async function ensureSession(auth, opts = {}) {
 }
 function requestAuth(auth, path, opts) {
   const creds = credentials(auth);
-  return request(creds.site, path, { token: creds.accessToken, fetchImpl: opts.fetchImpl, signal: opts.signal, timeoutMs: opts.timeoutMs, method: opts.method, body: opts.body, query: opts.query });
+  return request(creds.site, path, { token: creds.accessToken, fetchImpl: opts.fetchImpl, signal: opts.signal, timeoutMs: opts.timeoutMs, method: opts.method, body: opts.body, query: opts.query, allowEmpty: opts.allowEmpty });
 }
 export async function authenticatedRequest(auth, path, opts = {}) {
   safePath(path);
   let current = await ensureSession(auth, opts);
   try { return { data: await requestAuth(current, path, opts), auth: current }; } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    if (opts.noReplay === true) {
+      throw new ApiError('session_expired', 'Sign-in expired while changing API keys; sign in again.', { status: 401, reason: 'unauthorized' });
+    }
     try { current = await renewSession(current, opts, true); } catch (renewError) {
       if (renewError instanceof ApiError && renewError.code === 'session_expired') throw renewError;
       throw authFailure(renewError);
@@ -369,32 +375,106 @@ export async function authenticatedRequest(auth, path, opts = {}) {
     }
   }
 }
-function keyValue(item) {
-  if (!isObject(item)) return null;
-  const key = item.key;
-  if (typeof key !== 'string' || key !== key.trim() || !key || /\s|[*<>]/.test(key) || /\.{3,}|…/.test(key)) return null;
-  if (item.status !== 'active' && item.status !== 1) return null;
-  if (item.expires_at !== undefined && item.expires_at !== null) {
-    const expiry = timestamp(item.expires_at);
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) return null;
+function safeKeyId(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (typeof value === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(value) && value !== '.' && value !== '..') return value;
+  return null;
+}
+function safeLabel(value, max = 80) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\b(?:sk|rk|pk|AIza|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9._-]{6,}/gi, '***')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+function keyName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > 120 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw new ApiError('invalid_key_name', 'The API key name is invalid.', { reason: 'invalid_key_name' });
   }
-  const quota = item.quota, used = item.quota_used;
-  if (typeof quota !== 'number' || !Number.isFinite(quota) || quota < 0) return null;
-  if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) return null;
-  if (quota > 0 && used >= quota) return null;
-  const id = typeof item.id === 'number' && Number.isFinite(item.id) ? item.id
-    : (typeof item.id === 'string' && item.id.trim() && item.id.length <= 200 ? item.id : null);
+  return name;
+}
+function groupKeyId(value) {
+  const id = safeKeyId(value);
+  if (id === null) throw new ApiError('invalid_group', 'The group selection is invalid.', { reason: 'invalid_group' });
+  if (typeof id === 'string' && /^\d{1,15}$/.test(id) && Number.isSafeInteger(Number(id))) return Number(id);
+  return id;
+}
+function groupList(data) {
+  if (Array.isArray(data)) return data;
+  if (isObject(data)) {
+    for (const key of ['items', 'groups', 'list', 'data']) if (Array.isArray(data[key])) return data[key];
+  }
+  return null;
+}
+function groupValue(item) {
+  if (!isObject(item)) return null;
+  const id = safeKeyId(item.id);
   if (id === null) return null;
-  const platform = isObject(item.group) && nonEmpty(item.group.platform) ? item.group.platform.trim() : undefined;
-  return { key, id, name: typeof item.name === 'string' ? item.name.trim() : '', platform, unlimited: quota === 0, remaining: quota > 0 ? quota - used : 0 };
+  const name = safeLabel(item.name, 80);
+  const platform = nonEmpty(item.platform) ? safeLabel(item.platform, 40) : undefined;
+  if (item.status !== undefined && item.status !== null) {
+    const status = typeof item.status === 'string' ? item.status.toLowerCase() : item.status;
+    if (status !== 'active' && status !== 1) return null;
+  }
+  return { id, name: name || `#${id}`, ...(platform ? { platform } : {}) };
 }
 
+function parseKeyItem(item) {
+  if (!isObject(item)) return null;
+  const id = safeKeyId(item.id);
+  if (id === null) return null;
+  const key = item.key;
+  const rawKey = typeof key === 'string' && key === key.trim() && key && !/\s|[*<>]/.test(key) && !/\.{3,}|…/.test(key)
+    ? key : null;
+  const statusRaw = item.status;
+  const status = typeof statusRaw === 'string' ? statusRaw.toLowerCase() : statusRaw;
+  const statusKnown = statusRaw !== undefined && statusRaw !== null;
+  const active = status === 'active' || status === 1;
+  const quota = typeof item.quota === 'number' && Number.isFinite(item.quota) && item.quota >= 0 ? item.quota : undefined;
+  const used = typeof item.quota_used === 'number' && Number.isFinite(item.quota_used) && item.quota_used >= 0 ? item.quota_used : undefined;
+  const hasExpiry = item.expires_at !== undefined && item.expires_at !== null;
+  const expiry = hasExpiry ? timestamp(item.expires_at) : undefined;
+  const expired = hasExpiry && (!Number.isFinite(expiry) || expiry <= Date.now());
+  const exhausted = quota !== undefined && quota > 0 && used !== undefined && used >= quota;
+  const group = isObject(item.group) ? item.group : {};
+  const groupId = safeKeyId(item.group_id) ?? safeKeyId(group.id);
+  const groupName = safeLabel(nonEmpty(group.name) ? group.name : item.group_name, 80);
+  const platform = nonEmpty(group.platform) ? safeLabel(group.platform, 40)
+    : nonEmpty(item.platform) ? safeLabel(item.platform, 40) : undefined;
+  const usable = Boolean(rawKey && active && !expired && !exhausted && quota !== undefined && used !== undefined);
+  const result = {
+    id, key: rawKey, name: safeLabel(item.name, 80), status, active, usable,
+    unlimited: quota === 0,
+    remaining: quota !== undefined && quota > 0 && used !== undefined ? quota - used : 0,
+    ...(groupId !== null ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
+    ...(platform ? { platform } : {}),
+    ...(hasExpiry ? { expiresAt: item.expires_at } : {}),
+  };
+  // Why a parsed key is not usable, for callers that must tell an explicitly
+  // disabled/expired/exhausted key list from one whose raw keys were masked.
+  const unavailable = usable ? undefined
+    : statusKnown && !active ? 'inactive'
+    : expired ? 'expired'
+    : exhausted ? 'exhausted'
+    : !rawKey ? 'masked'
+    : 'unknown';
+  Object.defineProperty(result, 'unavailable', { value: unavailable, enumerable: false });
+  return result;
+}
 function compareKeys(a, b) {
   if (a.unlimited !== b.unlimited) return a.unlimited ? -1 : 1;
   if (!a.unlimited && a.remaining !== b.remaining) return b.remaining - a.remaining;
   const an = Number(a.id), bn = Number(b.id);
   if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
   return String(a.id).localeCompare(String(b.id));
+}
+function compareKeyItems(a, b) {
+  if (a.usable !== b.usable) return a.usable ? -1 : 1;
+  return compareKeys(a, b);
 }
 
 function keysPage(data, expected) {
@@ -416,38 +496,175 @@ function keysError(error) {
   return new ApiError('keys_unavailable', 'Sub2API model API keys could not be read.', { status: error?.status, reason: 'keys_unavailable' });
 }
 
-export async function readModelKey(auth, opts = {}) {
+export async function readKeyList(auth, opts = {}) {
   const signal = withBudget(opts.signal, KEYS_BUDGET), scoped = { ...opts, signal };
   let current = auth, first = null;
   const items = [];
-  for (let page = 1; page <= KEYS_MAX_PAGES; page++) {
-    let result;
-    try {
-      result = await authenticatedRequest(current, KEYS_PATH, { ...scoped, query: { page, page_size: KEYS_PAGE_SIZE } });
-    } catch (error) {
-      throw keysError(error);
+  try {
+    for (let page = 1; page <= KEYS_MAX_PAGES; page++) {
+      const result = await authenticatedRequest(current, KEYS_PATH, { ...scoped, query: { page, page_size: KEYS_PAGE_SIZE } });
+      current = result.auth;
+      const meta = keysPage(result.data, page);
+      if (!meta) throw new ApiError('keys_unsupported', 'Sub2API returned an unsupported key list.', { reason: 'keys_unsupported' });
+      if (!first) {
+        first = meta;
+        if (meta.pages > KEYS_MAX_PAGES) throw new ApiError('keys_incomplete', 'Sub2API has too many key pages to read safely.', { reason: 'keys_incomplete' });
+      } else if (meta.total !== first.total || meta.pages !== first.pages || meta.pageSize !== first.pageSize) {
+        throw new ApiError('keys_incomplete', 'Sub2API key listing changed while it was read.', { reason: 'keys_incomplete' });
+      }
+      items.push(...meta.items);
+      if (page >= first.pages) break;
     }
-    current = result.auth;
-    const meta = keysPage(result.data, page);
-    if (!meta) throw new ApiError('keys_unsupported', 'Sub2API returned an unsupported key list.', { reason: 'keys_unsupported' });
-    if (!first) {
-      first = meta;
-      if (meta.pages > KEYS_MAX_PAGES) throw new ApiError('keys_incomplete', 'Sub2API has too many key pages to read safely.', { reason: 'keys_incomplete' });
-    } else if (meta.total !== first.total || meta.pages !== first.pages || meta.pageSize !== first.pageSize) {
-      throw new ApiError('keys_incomplete', 'Sub2API key listing changed while it was read.', { reason: 'keys_incomplete' });
-    }
-    items.push(...meta.items);
-    if (page >= first.pages) break;
+  } catch (error) {
+    if (error instanceof ApiError && ['keys_unsupported', 'keys_incomplete'].includes(error.code)) throw error;
+    throw keysError(error);
   }
   if (!first || items.length !== first.total || first.pages > KEYS_MAX_PAGES) {
     throw new ApiError('keys_incomplete', 'Sub2API key listing was incomplete.', { reason: 'keys_incomplete' });
   }
-  const valid = items.map(keyValue).filter(Boolean).sort(compareKeys);
+  const parsed = items.map(parseKeyItem).filter(Boolean);
+  const ids = new Set();
+  let duplicate = false;
+  for (const key of parsed) {
+    const id = String(key.id);
+    if (ids.has(id)) duplicate = true;
+    ids.add(id);
+  }
+  const keys = parsed.sort(compareKeyItems);
+  const result = { keys, auth: current, total: first.total };
+  Object.defineProperty(result, 'valid', { value: parsed.length === items.length && !duplicate, enumerable: false });
+  return result;
+}
+
+export async function readModelKey(auth, opts = {}) {
+  const { keys } = await readKeyList(auth, opts);
+  const valid = keys.filter((key) => key.usable);
   if (!valid.length) {
     throw new ApiError('no_valid_key', 'No usable Sub2API model API key was found; create or enable one on the site and try again.', { reason: 'no_valid_key' });
   }
   const selected = valid[0];
   return { key: selected.key, id: selected.id, name: selected.name, ...(selected.platform ? { platform: selected.platform } : {}) };
+}
+
+function groupsError(error) {
+  if (error instanceof ApiError && (error.status === 404 || error.status === 405 || error.reason === 'unsupported')) {
+    return new ApiError('groups_unsupported', 'Sub2API group listing is not supported by this server.', { status: error.status, reason: 'unsupported' });
+  }
+  if (error instanceof ApiError && (error.status === 401 || error.code === 'session_expired' || error.code === 'credentials')) {
+    return new ApiError('groups_unavailable', 'Sub2API sign-in expired while reading groups.', { status: 401, reason: 'credentials' });
+  }
+  return new ApiError('groups_unavailable', 'Sub2API groups could not be read.', { status: error?.status, reason: 'groups_unavailable' });
+}
+
+export async function readAvailableGroups(auth, opts = {}) {
+  const signal = withBudget(opts.signal, GROUPS_BUDGET), scoped = { ...opts, signal };
+  let result;
+  try { result = await authenticatedRequest(auth, GROUPS_PATH, scoped); } catch (error) { throw groupsError(error); }
+  const list = groupList(result.data);
+  if (!list) throw new ApiError('groups_unsupported', 'Sub2API returned an unsupported group list.', { reason: 'groups_unsupported' });
+  const byId = new Map();
+  for (const item of list) {
+    const group = groupValue(item);
+    if (group && !byId.has(String(group.id))) byId.set(String(group.id), group);
+  }
+  const groups = [...byId.values()].sort((a, b) => {
+    const an = Number(a.id), bn = Number(b.id);
+    if (Number.isFinite(an) && Number.isFinite(bn)) return an - bn;
+    return String(a.id).localeCompare(String(b.id));
+  });
+  return { groups, auth: result.auth };
+}
+
+export async function createApiKey(auth, input, opts = {}) {
+  const name = keyName(input?.name);
+  const groupId = groupKeyId(input?.groupId);
+  const signal = withBudget(opts.signal, MUTATION_BUDGET), scoped = { ...opts, signal };
+  const result = await authenticatedRequest(auth, KEYS_PATH, {
+    ...scoped, method: 'POST', body: { name, group_id: groupId }, allowEmpty: true, noReplay: true,
+  });
+  return { data: result.data, auth: result.auth, name, groupId };
+}
+
+export async function deleteApiKey(auth, id, opts = {}) {
+  const keyId = safeKeyId(id);
+  if (keyId === null) throw new ApiError('invalid_key_id', 'The selected API key is invalid.', { reason: 'invalid_key_id' });
+  const signal = withBudget(opts.signal, MUTATION_BUDGET), scoped = { ...opts, signal };
+  const result = await authenticatedRequest(auth, `${KEYS_PATH}/${String(keyId)}`, {
+    ...scoped, method: 'DELETE', allowEmpty: true, noReplay: true,
+  });
+  return { data: result.data, auth: result.auth };
+}
+
+export function isAmbiguousMutation(error) {
+  return ambiguousMutation(error);
+}
+
+export function savedApiKeys(auth, limit = MAX_SAVED_KEYS) {
+  const source = authField(auth, 'apiKeys');
+  const activeKey = typeof auth?.key === 'string' ? auth.key.trim() : '';
+  const validActiveKey = activeKey && !/\s|[*<>]/.test(activeKey) && !/\.{3,}|…/.test(activeKey);
+  const activeId = safeKeyId(authField(auth, 'apiKeyId'));
+  const activePlatform = authField(auth, 'apiPlatform');
+  const records = [];
+  if (Array.isArray(source)) {
+    for (const item of source) {
+      if (!isObject(item)) continue;
+      if (item.usable === false) continue;
+      const id = safeKeyId(item.id);
+      const key = typeof item.key === 'string' ? item.key.trim() : '';
+      if (id === null || !key || key !== item.key || /\s|[*<>]/.test(key) || /\.{3,}|…/.test(key)) continue;
+      if (item.expiresAt !== undefined && item.expiresAt !== null) {
+        const expiry = timestamp(item.expiresAt);
+        if (!Number.isFinite(expiry) || expiry <= Date.now()) continue;
+      }
+      if (item.unlimited === false && item.remaining === 0) continue;
+      const record = {
+        id, key,
+        usable: true,
+        active: activeId !== null && String(activeId) === String(id),
+        unlimited: item.unlimited === true,
+        remaining: typeof item.remaining === 'number' && Number.isFinite(item.remaining) && item.remaining > 0 ? item.remaining : 0,
+        ...(nonEmpty(item.platform) ? { platform: safeLabel(item.platform, 40) } : {}),
+        ...(safeKeyId(item.groupId) !== null ? { groupId: safeKeyId(item.groupId) } : {}),
+        ...(nonEmpty(item.groupName) ? { groupName: safeLabel(item.groupName, 80) } : {}),
+        ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
+      };
+      records.push(record);
+    }
+  }
+  if (!Array.isArray(source) && validActiveKey && !records.some((record) => record.key === activeKey)) {
+    records.unshift({
+      id: activeId ?? 'active', key: activeKey, name: '', active: true, usable: true, unlimited: true, remaining: 0,
+      ...(nonEmpty(activePlatform) ? { platform: safeLabel(activePlatform, 40) } : {}),
+    });
+  }
+  const seen = new Set(), unique = [];
+  for (const record of records) {
+    const idKey = String(record.id), keyKey = record.key;
+    if (seen.has(`id:${idKey}`) || seen.has(`key:${keyKey}`)) continue;
+    seen.add(`id:${idKey}`); seen.add(`key:${keyKey}`);
+    unique.push(record);
+    if (unique.length >= limit) break;
+  }
+  unique.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || compareKeys(a, b));
+  return unique;
+}
+
+export function savedKeyRecords(keys, activeId) {
+  const ordered = keys.slice().sort((a, b) => {
+    const aa = activeId !== undefined && String(activeId) === String(a.id) ? 1 : 0;
+    const bb = activeId !== undefined && String(activeId) === String(b.id) ? 1 : 0;
+    return bb - aa;
+  });
+  return ordered.slice(0, MAX_SAVED_KEYS).map((key) => ({
+    id: key.id, key: key.key,
+    ...(key.platform ? { platform: key.platform } : {}),
+    ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
+    ...(key.groupName ? { groupName: key.groupName } : {}),
+    unlimited: Boolean(key.unlimited), remaining: key.remaining,
+    ...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
+    ...(activeId !== undefined && String(activeId) === String(key.id) ? { active: true } : {}),
+  }));
 }
 
 function checkinStatus(data) {
