@@ -59,12 +59,14 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.equal(/\bon[a-z]+\s*=/i.test(html), false);
   assert.equal(/https?:\/\//i.test(html), false);
 
-  // Removed legacy checkboxes do not appear in UI code
+  // Removed legacy checkboxes do not appear in UI code, and mode switches carry tooltips
   const appCode = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   assert.equal(appCode.includes('reuseLbl'), false);
   assert.equal(appCode.includes('autoLbl'), false);
   assert.equal(appCode.includes('复用默认'), false);
   assert.equal(appCode.includes('管理供应商'), false);
+  assert.ok(appCode.includes('btn.dataset.tip = item.tip'));
+  assert.ok(appCode.includes('for (const acc of siteAccounts)'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {

@@ -66,7 +66,7 @@ export function createAccountSettings({
       const provider = key.split("#")[0]
       const archived = key.startsWith(ARCHIVE)
       const configured = slotById.get(provider)
-      const legacy = /^sub2api(?:-[a-z0-9_-]+)?$/.test(provider) && meta(auth, "loginEmail")
+      const legacy = /^sub2api(?:-[a-z0-9_-]+)?$/.test(provider) && (meta(auth, "loginEmail") || meta(auth, "email"))
       if (!archived && !configured && !legacy) continue
       const rawSite = meta(auth, "site") || configured?.site
       if (typeof rawSite !== "string" || !rawSite) continue

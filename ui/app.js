@@ -53,9 +53,10 @@
       errRateLimit: "保存过于频繁，请 1 秒后再试。",
       accountsHeading: "已登录账号",
       accountsCount: (n) => `${n} 个账号`,
-      accountsSaveFirst: "保存站点地址后即可登录账号或切换模式。",
+      accountsEmpty: "尚未登录此站点账号",
+      accountsSaveFirst: "保存站点地址后即可查看或登录账号。",
       accountsConnecting: "正在连接本地账号服务…",
-      accountsConnectBtn: "连接账号服务",
+      accountsConnectBtn: "连接查看账号",
       accountsOpenSidebar: "请在侧栏「Sub2API 站点」页管理账号和模式。",
       accountsExpired: "本地账号服务会话已过期。",
       reconnect: "重新连接",
@@ -154,9 +155,10 @@
       errRateLimit: "Please wait a second before saving again.",
       accountsHeading: "Signed-in accounts",
       accountsCount: (n) => `${n} account${n === 1 ? "" : "s"}`,
-      accountsSaveFirst: "Save the site URL to sign in or switch modes.",
+      accountsEmpty: "No account signed in for this site",
+      accountsSaveFirst: "Save the site URL to view or sign in accounts.",
       accountsConnecting: "Connecting to local account service…",
-      accountsConnectBtn: "Connect account service",
+      accountsConnectBtn: "Connect to view accounts",
       accountsOpenSidebar: "Open Sub2API Sites from the sidebar to manage accounts and modes.",
       accountsExpired: "Local account session expired.",
       reconnect: "Reconnect",
@@ -527,7 +529,7 @@
   function isSidebarPageSurface() {
     if (isOnServiceOrigin()) return true;
     if (window.magpie?.service) return true;
-    return isDesktopWindow() && window.innerWidth > 0 && window.innerHeight > 320;
+    return isDesktopWindow() && window.innerWidth > 0 && window.innerHeight > 120;
   }
 
   function validLease(session) {
@@ -561,6 +563,14 @@
     if (mode === "group") return dict.modeHintGroup;
     if (mode === "site") return dict.modeHintSite;
     return dict.modeHintPlugin;
+  }
+
+  function modeItems(dict) {
+    return [
+      { value: "plugin", label: dict.modePlugin, tip: `${dict.modeFullPlugin}：${dict.modeHintPlugin}` },
+      { value: "group", label: dict.modeGroup, tip: `${dict.modeFullGroup}：${dict.modeHintGroup}` },
+      { value: "site", label: dict.modeSite, tip: `${dict.modeFullSite}：${dict.modeHintSite}` },
+    ];
   }
 
   function setNotice(kind, message) {
@@ -1032,6 +1042,10 @@
       btn.setAttribute("role", "radio");
       btn.setAttribute("aria-checked", String(item.value === activeValue));
       btn.textContent = item.label;
+      if (item.tip) {
+        btn.dataset.tip = item.tip;
+        btn.title = item.tip;
+      }
       btn.disabled = disabled;
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1078,11 +1092,7 @@
     wrap.className = "inline-account-bar";
 
     const seg = createSegmented(
-      [
-        { value: "plugin", label: dict.modePlugin },
-        { value: "group", label: dict.modeGroup },
-        { value: "site", label: dict.modeSite },
-      ],
+      modeItems(dict),
       draft.mode,
       {
         disabled: busy,
@@ -1187,11 +1197,7 @@
     );
 
     const modeSeg = createSegmented(
-      [
-        { value: "plugin", label: dict.modePlugin },
-        { value: "group", label: dict.modeGroup },
-        { value: "site", label: dict.modeSite },
-      ],
+      modeItems(dict),
       draft.mode,
       {
         disabled: globalBusy,
@@ -1541,12 +1547,10 @@
       saveGroup.append(btnDiscard, btnSaveRow);
       right.append(saveGroup);
 
-      let singleControlMeta = null;
       if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
-        if (singleAcc) {
-          singleControlMeta = createInlineModeControls(singleAcc, dict);
-          right.append(singleControlMeta.wrap);
-        } else if (siteAccounts.length === 0) {
+        if (!row.open && singleAcc) {
+          right.append(createInlineModeControls(singleAcc, dict).wrap);
+        } else if (!row.open && siteAccounts.length === 0) {
           const btnSignIn = document.createElement("button");
           btnSignIn.type = "button";
           btnSignIn.className = "btn btn-sm btn-subtle";
@@ -1559,7 +1563,7 @@
             render();
           });
           right.append(btnSignIn);
-        } else {
+        } else if (siteAccounts.length > 0 && (row.open || siteAccounts.length > 1)) {
           const accBadge = document.createElement("span");
           accBadge.className = "mode-pill is-native";
           accBadge.textContent = dict.accountsCount(siteAccounts.length);
@@ -1764,89 +1768,89 @@
       const tbRight = document.createElement("div");
       tbRight.className = "panel-toolbar-right";
 
-      if (singleControlMeta) {
-        const hintEl = document.createElement("span");
-        hintEl.className = "field-hint";
-        hintEl.textContent = modeHint(singleControlMeta.draft.mode, dict);
-        tbRight.append(hintEl);
-
-        if (singleControlMeta.canPrune) {
-          const pruneLbl = document.createElement("label");
-          pruneLbl.className = "check-label";
-          const pruneCb = document.createElement("input");
-          pruneCb.type = "checkbox";
-          pruneCb.checked = !!singleControlMeta.draft.prune;
-          pruneCb.disabled = busy;
-          pruneCb.addEventListener("change", () => { singleControlMeta.draft.prune = pruneCb.checked; });
-          pruneLbl.append(pruneCb, document.createTextNode(dict.pruneLabel));
-          tbRight.append(pruneLbl);
-        }
-      }
-
-      if (!row.isDraft && !siteUrlChanged && serviceState === "ready" && !drawerOpen) {
-        const addAccBtn = document.createElement("button");
-        addAccBtn.type = "button";
-        addAccBtn.className = "btn btn-sm btn-ghost";
-        addAccBtn.textContent = siteAccounts.length ? dict.addAccountBtn : dict.signInBtn;
-        addAccBtn.disabled = busy;
-        addAccBtn.addEventListener("click", () => {
-          openSignInKey = row._key;
-          render();
-        });
-        tbRight.append(addAccBtn);
-      }
-
       toolbar.append(tbLeft, tbRight);
       panel.append(toolbar);
 
-      // Expanded sub-area: only when multi-account, sign-in drawer open, or status note needed
-      const needsSubArea = row.isDraft || siteUrlChanged || siteAccounts.length > 1 || drawerOpen || serviceState !== "ready";
-      if (needsSubArea) {
-        const sub = document.createElement("div");
-        sub.className = "panel-accounts";
+      // Expanded accounts area: always show existing accounts & sign-in controls clearly
+      const sub = document.createElement("div");
+      sub.className = "panel-accounts";
 
-        if (row.isDraft || siteUrlChanged) {
-          const note = document.createElement("p");
-          note.className = "field-hint";
-          note.textContent = dict.accountsSaveFirst;
-          sub.append(note);
-        } else if (serviceState === "connecting") {
-          const note = document.createElement("p");
-          note.className = "field-hint";
-          note.textContent = dict.accountsConnecting;
-          sub.append(note);
-        } else if (serviceState === "panel_only") {
-          const note = document.createElement("p");
-          note.className = "field-hint";
-          note.textContent = dict.accountsOpenSidebar;
-          sub.append(note);
-        } else if (serviceState !== "ready") {
-          const note = document.createElement("p");
-          note.className = "field-hint";
-          note.textContent = serviceState === "expired"
-            ? dict.accountsExpired
-            : serviceError
-              ? dict.serviceErrorPrefix + serviceError
-              : dict.notLoggedIn;
-          sub.append(note);
-        } else {
-          if (siteAccounts.length > 1) {
-            for (const acc of siteAccounts) {
-              sub.append(createAccountSubRow(acc, dict));
-            }
-          }
-          if (drawerOpen) {
-            sub.append(createSignInDrawer({
-              drawerKey: row._key,
-              slotId: providerId,
-              fixedSite: normalizedSite,
-              dict,
-            }));
-          }
+      if (row.isDraft || siteUrlChanged) {
+        const note = document.createElement("p");
+        note.className = "field-hint";
+        note.textContent = dict.accountsSaveFirst;
+        sub.append(note);
+      } else if (serviceState === "connecting") {
+        const note = document.createElement("p");
+        note.className = "field-hint";
+        note.textContent = dict.accountsConnecting;
+        sub.append(note);
+      } else if (serviceState === "panel_only") {
+        const note = document.createElement("p");
+        note.className = "field-hint";
+        note.textContent = dict.accountsOpenSidebar;
+        sub.append(note);
+      } else if (serviceState !== "ready") {
+        const head = document.createElement("div");
+        head.className = "panel-accounts-head";
+        const note = document.createElement("p");
+        note.className = "field-hint";
+        note.textContent = serviceState === "expired"
+          ? dict.accountsExpired
+          : serviceError
+            ? dict.serviceErrorPrefix + serviceError
+            : dict.accountsEmpty;
+        head.append(note);
+        if (canReachService()) {
+          const btnConn = document.createElement("button");
+          btnConn.type = "button";
+          btnConn.className = "btn btn-sm btn-subtle";
+          btnConn.textContent = serviceState === "expired" ? dict.reconnect : dict.accountsConnectBtn;
+          btnConn.disabled = busy;
+          btnConn.addEventListener("click", () => connectToService({ mintIfNeeded: true }));
+          head.append(btnConn);
+        }
+        sub.append(head);
+      } else {
+        const accHead = document.createElement("div");
+        accHead.className = "panel-accounts-head";
+        const accTitle = document.createElement("span");
+        accTitle.className = "panel-accounts-title";
+        accTitle.textContent = dict.accountsHeading;
+        const accCount = document.createElement("span");
+        accCount.textContent = siteAccounts.length ? dict.accountsCount(siteAccounts.length) : dict.accountsEmpty;
+        accTitle.append(accCount);
+        accHead.append(accTitle);
+
+        if (!drawerOpen) {
+          const addAccBtn = document.createElement("button");
+          addAccBtn.type = "button";
+          addAccBtn.className = "btn btn-sm " + (siteAccounts.length ? "btn-ghost" : "btn-subtle");
+          addAccBtn.textContent = siteAccounts.length ? dict.addAccountBtn : dict.signInBtn;
+          addAccBtn.disabled = busy;
+          addAccBtn.addEventListener("click", () => {
+            openSignInKey = row._key;
+            render();
+          });
+          accHead.append(addAccBtn);
+        }
+        sub.append(accHead);
+
+        for (const acc of siteAccounts) {
+          sub.append(createAccountSubRow(acc, dict));
         }
 
-        if (sub.childElementCount > 0) panel.append(sub);
+        if (drawerOpen) {
+          sub.append(createSignInDrawer({
+            drawerKey: row._key,
+            slotId: providerId,
+            fixedSite: normalizedSite,
+            dict,
+          }));
+        }
       }
+
+      panel.append(sub);
 
       item.append(panel);
       el.list.append(item);
