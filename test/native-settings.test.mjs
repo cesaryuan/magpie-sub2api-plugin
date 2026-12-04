@@ -721,3 +721,496 @@ test("deleting an orphaned archived native account with no remaining cards skips
   assert.equal(fs.existsSync(file), false)
   assert.deepEqual(JSON.parse(fs.readFileSync(authFile, "utf8")), {})
 })
+
+test("accounts list() and /api/balances cache balances, rotate refreshed tokens, and clear cache on account removal", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const acctHash = (site, email) => createHash("sha256").update(JSON.stringify([site, email.toLowerCase()])).digest("hex").slice(0, 24)
+  const { configDir } = fixture(t)
+  const site = "https://bal.example.test"
+  const site2 = "https://bal2.example.test"
+  const alice = "alice@example.test"
+  const bob = "bob@example.test"
+  const aliceId = acctHash(site, alice)
+  const bobId = acctHash(site2, bob)
+
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const initialAuths = {
+    [`native-sub2api-session#${aliceId}`]: {
+      type: "api",
+      key: "",
+      metadata: { site, loginEmail: alice, accessToken: "jwt-old", refreshToken: "rt-old", sub2apiSlot: "sub2api-bal", sub2apiMode: "group" },
+    },
+    [`native-sub2api-session#${bobId}`]: {
+      type: "api",
+      key: "",
+      metadata: { site: site2, loginEmail: bob, accessToken: "jwt-bob-expired", sub2apiMode: "site" },
+    },
+  }
+  fs.writeFileSync(authFile, JSON.stringify(initialAuths))
+
+  let aliceBalance = "$12.34"
+  const calls = []
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-bal", name: "BalSite", site }],
+    async readKeys(auth) { return { auth, keys: [] } },
+    async readUsage(auth, { save }) {
+      const email = auth.metadata.loginEmail
+      calls.push(email)
+      if (email === alice) {
+        if (auth.metadata.accessToken === "jwt-old") {
+          await save?.({ ...auth, metadata: { ...auth.metadata, accessToken: "jwt-new", refreshToken: "rt-new" } })
+        }
+        return { user: alice, balance: aliceBalance, windows: [] }
+      }
+      return { error: "Sign-in is required.", signIn: "expired", windows: [] }
+    },
+    credentialsChanged: (a, b) => a.metadata?.accessToken !== b.metadata?.accessToken,
+    credentialUpdate: (a, b) => ({ ...a, metadata: { ...a.metadata, accessToken: b.metadata.accessToken, refreshToken: b.metadata.refreshToken } }),
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(email, s) { return `${email} · ${s}` },
+  })
+
+  // 1. list() is non-blocking and reports balancePending: true before fetch
+  const before = settings.list()
+  assert.equal(before.balancePending, true)
+  assert.equal(calls.length, 0)
+  assert.equal(before.accounts.every((a) => a.balance === undefined), true)
+
+  const server = createNativeSettings({ key: ACCESS, expires: Date.now() + 60_000, ...settings })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  // 2. GET /api/balances fetches balances, rotates tokens, and leaks no credentials
+  const res1 = await fetch(base + "balances", { headers: { Origin: "null", Authorization: "Bearer " + ACCESS } })
+  assert.equal(res1.status, 200)
+  const body1 = await res1.json()
+  assert.equal(body1.balances[aliceId].balance, "$12.34")
+  assert.equal(body1.balances[aliceId].amount, 12.34)
+  assert.equal(body1.balances[bobId].signIn, "expired")
+  assert.equal(JSON.stringify(body1).includes("jwt-"), false)
+  assert.equal(JSON.stringify(body1).includes("rt-"), false)
+  assert.equal(calls.length, 2)
+  assert.equal(JSON.parse(fs.readFileSync(authFile, "utf8"))[`native-sub2api-session#${aliceId}`].metadata.accessToken, "jwt-new")
+
+  // 3. Subsequent list() includes cached balances and balancePending: false; repeated GET hits cache
+  const after = settings.list()
+  assert.equal(after.balancePending, false)
+  assert.equal(after.accounts.find((a) => a.id === aliceId).balance.balance, "$12.34")
+  assert.equal(after.accounts.find((a) => a.id === bobId).balance.signIn, "expired")
+
+  const res2 = await fetch(base + "balances", { headers: { Origin: "null", Authorization: "Bearer " + ACCESS } })
+  assert.equal(res2.status, 200)
+  assert.equal(calls.length, 2)
+
+  // 4. POST /api/balances with { account, force: true } refreshes only that account
+  aliceBalance = "$45.67"
+  const res3 = await fetch(base + "balances", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS, "Content-Type": "application/json" },
+    body: JSON.stringify({ account: aliceId, force: true }),
+  })
+  assert.equal(res3.status, 200)
+  const body3 = await res3.json()
+  assert.equal(body3.balances[aliceId].balance, "$45.67")
+  assert.equal(body3.balances[bobId], undefined)
+  assert.equal(calls.length, 3)
+
+  // 5. Deleting an account clears its balance cache and removes it cleanly
+  const delPlan = await settings.prepare({ account: aliceId, mode: "delete" })
+  await settings.apply(delPlan)
+  const afterDel = settings.list()
+  assert.equal(afterDel.accounts.some((a) => a.id === aliceId), false)
+  assert.equal(afterDel.accounts.some((a) => a.id === bobId), true)
+})
+
+test("each pinned site slot holds at most 1 account, supports duplicate site URLs with isolated cards, and surfaces legacy overflow", async (t) => {
+  const { configDir, file } = fixture(t)
+  const site = "https://same-relay.example.test"
+  const authFile = path.join(configDir, "plugin-auth.json")
+  fs.writeFileSync(authFile, "{}")
+
+  let currentLogin = ""
+  const mockLoginKeys = {
+    "alice@example.test": [{ id: 1, name: "k-alice", key: "sk-alice-1", groupId: 1, groupName: "G1", protocol: "anthropic", usable: true }],
+    "bob@example.test": [{ id: 2, name: "k-bob", key: "sk-bob-2", groupId: 2, groupName: "G2", protocol: "responses", usable: true }],
+    "charlie@example.test": [{ id: 3, name: "k-charlie", key: "sk-charlie-3", groupId: 3, groupName: "G3", protocol: "responses", usable: true }],
+  }
+
+  // Test helper: bypass remote login() by seeding an already-signed-in session or testing prepare() with existing accounts,
+  // and verify duplicate-slot assignment, enforcement, sibling prefix isolation, and legacy overflow.
+  const { createHash } = await import("node:crypto")
+  const acctHash = (s, email) => createHash("sha256").update(JSON.stringify([s, email.toLowerCase()])).digest("hex").slice(0, 24)
+
+  const makeSettings = (slots) => createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots,
+    async readKeys(auth) {
+      const email = auth.metadata.loginEmail
+      currentLogin = email
+      return { auth, keys: mockLoginKeys[email] || [] }
+    },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(email, s) { return `${email} · ${s}` },
+  })
+
+  const twoSlots = [
+    { id: "sub2api-wyz", name: "WYZ 主号", explicitName: true, site },
+    { id: "sub2api-wyz-2", name: "WYZ 备用", explicitName: true, site },
+  ]
+
+  // Seed Alice (assigned to sub2api-wyz) and Bob (assigned to sub2api-wyz-2) and build native cards
+  const aliceId = acctHash(site, "alice@example.test")
+  const bobId = acctHash(site, "bob@example.test")
+  const charlieId = acctHash(site, "charlie@example.test")
+  fs.writeFileSync(authFile, JSON.stringify({
+    [`native-sub2api-session#${aliceId}`]: { type: "api", key: "", metadata: { site, loginEmail: "alice@example.test", sub2apiSlot: "sub2api-wyz", sub2apiMode: "group" } },
+    [`native-sub2api-session#${bobId}`]: { type: "api", key: "", metadata: { site, loginEmail: "bob@example.test", sub2apiSlot: "sub2api-wyz-2", sub2apiMode: "group" } },
+  }))
+
+  let settings = makeSettings(twoSlots)
+  await settings.apply(await settings.prepare({ account: aliceId, mode: "group" }))
+  await settings.apply(await settings.prepare({ account: bobId, mode: "group" }))
+  assert.equal(currentLogin, "bob@example.test")
+
+  const cards = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.deepEqual(cards.map((p) => p.id), ["sub2api-wyz-1", "sub2api-wyz-2-2"])
+
+  const listed = settings.list()
+  assert.equal(listed.accounts.find((a) => a.id === aliceId).slotId, "sub2api-wyz")
+  assert.equal(listed.accounts.find((a) => a.id === bobId).slotId, "sub2api-wyz-2")
+  assert.deepEqual(listed.accounts.find((a) => a.id === aliceId).nativeIds, ["sub2api-wyz-1"])
+  assert.deepEqual(listed.accounts.find((a) => a.id === bobId).nativeIds, ["sub2api-wyz-2-2"])
+
+  // Strip nativeCards metadata so deterministic prefix matching runs — sibling prefix guard keeps sub2api-wyz-2-2 isolated from sub2api-wyz
+  const stripped = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  delete stripped[`native-sub2api-session#${aliceId}`].metadata.nativeCards
+  delete stripped[`native-sub2api-session#${bobId}`].metadata.nativeCards
+  fs.writeFileSync(authFile, JSON.stringify(stripped))
+
+  const listedNoTracking = settings.list()
+  assert.deepEqual(listedNoTracking.accounts.find((a) => a.id === aliceId).nativeIds, ["sub2api-wyz-1"])
+  assert.deepEqual(listedNoTracking.accounts.find((a) => a.id === bobId).nativeIds, ["sub2api-wyz-2-2"])
+
+  // Re-adding plugin mode fails if a pinned slot is already claimed by another account or if trying to bind a 3rd account
+  const overflowAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  overflowAuths[`native-sub2api-session#${charlieId}`] = {
+    type: "api", key: "", metadata: { site, loginEmail: "charlie@example.test", sub2apiSlot: "sub2api-wyz", sub2apiMode: "group" },
+  }
+  fs.writeFileSync(authFile, JSON.stringify(overflowAuths))
+
+  const withOverflow = settings.list()
+  assert.equal(withOverflow.accounts.find((a) => a.id === aliceId).slotId, "sub2api-wyz")
+  assert.equal(withOverflow.accounts.find((a) => a.id === bobId).slotId, "sub2api-wyz-2")
+  assert.equal(withOverflow.accounts.find((a) => a.id === charlieId).slotId, "")
+  await assert.rejects(settings.prepare({ account: charlieId, mode: "plugin" }), /每个站点最多支持 1 个账号/)
+
+  // Legacy 1-slot view with 2+ existing accounts binds 1 account and leaves extras unassigned
+  const singleSlotSettings = makeSettings([{ id: "sub2api-wyz", name: "WYZ 主号", explicitName: true, site }])
+  const legacyList = singleSlotSettings.list()
+  assert.equal(legacyList.accounts.filter((a) => a.slotId === "sub2api-wyz").length, 1)
+  assert.equal(legacyList.accounts.filter((a) => a.slotId === "").length, 2)
+
+  // Deleting Alice removes only Alice's session and sub2api-wyz-1, preserving Bob's sub2api-wyz-2-2
+  const cleanAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  delete cleanAuths[`native-sub2api-session#${charlieId}`]
+  fs.writeFileSync(authFile, JSON.stringify(cleanAuths))
+  await settings.apply(await settings.prepare({ account: aliceId, mode: "delete" }))
+  const remainingCards = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.deepEqual(remainingCards.map((p) => p.id), ["sub2api-wyz-2-2"])
+  assert.equal(settings.list().accounts.some((a) => a.id === aliceId), false)
+  assert.equal(settings.list().accounts.find((a) => a.id === bobId).slotId, "sub2api-wyz-2")
+})
+
+test("prepare rejects signing a second account into an already-occupied pinned site slot over /api/preview", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const acctHash = (s, email) => createHash("sha256").update(JSON.stringify([s, email.toLowerCase()])).digest("hex").slice(0, 24)
+  const { configDir } = fixture(t)
+  const site = "https://mock-login.example.test"
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const aliceId = acctHash(site, "alice@example.test")
+  fs.writeFileSync(authFile, JSON.stringify({
+    [`native-sub2api-session#${aliceId}`]: {
+      type: "api", key: "", metadata: { site, loginEmail: "alice@example.test", sub2apiSlot: "sub2api-wyz", sub2apiMode: "group" },
+    },
+  }))
+
+  const originalFetch = globalThis.fetch
+  const serverFetch = async (input, init = {}) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (url === `${site}/api/v1/auth/login`) {
+      const body = JSON.parse(init.body)
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { access_token: `at-${body.email}`, refresh_token: `rt-${body.email}`, expires_in: 3600, user: { email: body.email } },
+      }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return originalFetch(input, init)
+  }
+  globalThis.fetch = serverFetch
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const settings = createAccountSettings({
+    input: { directory: configDir, client: { auth: { async set() {}, async remove() {} } } },
+    slots: [
+      { id: "sub2api-wyz", name: "WYZ 1", site },
+      { id: "sub2api-wyz-2", name: "WYZ 2", site },
+    ],
+    async readKeys(auth) {
+      return { auth, keys: [{ id: 10, name: "k", key: "sk-10", groupId: 1, groupName: "G1", protocol: "anthropic", usable: true }] }
+    },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.email || auth.metadata.loginEmail },
+    formatAccountLabel(email, s) { return `${email} · ${s}` },
+  })
+
+  // Signing a 2nd account (Bob) into occupied sub2api-wyz is rejected
+  await assert.rejects(
+    settings.prepare({ account: "", slot: "sub2api-wyz", site, method: "password", email: "bob@example.test", password: "pw", mode: "group" }),
+    /每个站点最多支持 1 个账号/,
+  )
+
+  // Signing Alice into sub2api-wyz-2 while Alice already occupies sub2api-wyz is rejected
+  await assert.rejects(
+    settings.prepare({ account: "", slot: "sub2api-wyz-2", site, method: "password", email: "alice@example.test", password: "pw", mode: "group" }),
+    /已在其他站点条目中登录/,
+  )
+
+  // Re-signing Alice into her own slot sub2api-wyz succeeds
+  const reloginPlan = await settings.prepare({ account: "", slot: "sub2api-wyz", site, method: "password", email: "alice@example.test", password: "pw", mode: "group" })
+  assert.equal(reloginPlan.account, aliceId)
+  assert.equal(reloginPlan.slotId, "sub2api-wyz")
+
+  // Signing Bob into the 2nd identical site slot sub2api-wyz-2 succeeds
+  const bobPlan = await settings.prepare({ account: "", slot: "sub2api-wyz-2", site, method: "password", email: "bob@example.test", password: "pw", mode: "group" })
+  assert.equal(bobPlan.slotId, "sub2api-wyz-2")
+})
+
+test("disabling a site removes its providers offline, archives session for re-enable, skips balance checks, and restores cleanly", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const acctHash = (s, email) => createHash("sha256").update(JSON.stringify([s, email.toLowerCase()])).digest("hex").slice(0, 24)
+  const { configDir, file } = fixture(t)
+  const siteA = "https://dis-native.example.test"
+  const siteB = "https://dis-plugin.example.test"
+  const alice = "alice@example.test"
+  const bob = "bob@example.test"
+  const aliceId = acctHash(siteA, alice)
+  const bobId = acctHash(siteB, bob)
+  const authFile = path.join(configDir, "plugin-auth.json")
+
+  fs.writeFileSync(authFile, JSON.stringify({
+    [`native-sub2api-session#${aliceId}`]: {
+      type: "api",
+      key: "",
+      metadata: {
+        site: siteA,
+        loginEmail: alice,
+        siteName: "NativeSite",
+        accessToken: "jwt-alice",
+        refreshToken: "rt-alice",
+        sub2apiMode: "group",
+        sub2apiSlot: "sub2api-nat",
+        nativeCards: { groups: { "group:1": "sub2api-nat-1" } },
+      },
+    },
+    [`sub2api-plg#${bobId}`]: {
+      type: "api",
+      key: "sk-bob-plugin",
+      metadata: {
+        site: siteB,
+        loginEmail: bob,
+        siteName: "PluginSite",
+        accessToken: "jwt-bob",
+        refreshToken: "rt-bob",
+        sub2apiMode: "plugin",
+        sub2apiSlot: "sub2api-plg",
+      },
+    },
+  }))
+
+  fs.writeFileSync(file, JSON.stringify({
+    providers: [
+      { id: "sub2api-nat-1", name: "NativeSite · G1", website: siteA, baseAPI: "anthropic", anthropic: siteA, key: "sk-alice-1" },
+      { id: "sub2api-plg", name: "PluginSite", models: ["gpt-5"] },
+    ],
+    order: ["sub2api-nat-1", "sub2api-plg"],
+  }))
+  fs.writeFileSync(path.join(configDir, "applied.json"), JSON.stringify({
+    agent1: { fields: { model: "sub2api-nat-1/claude-sonnet" } },
+    agent2: { fields: { model: "sub2api-plg/gpt-5" } },
+  }))
+
+  let readKeysCalls = 0
+  let usageCalls = 0
+  let lastLoggedPlan = null
+  const createWithDisabled = (natDisabled, plgDisabled) => createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [
+      { id: "sub2api-nat", name: "NativeSite", explicitName: true, site: siteA, ...(natDisabled ? { disabled: true } : {}) },
+      { id: "sub2api-plg", name: "PluginSite", explicitName: true, site: siteB, ...(plgDisabled ? { disabled: true } : {}) },
+    ],
+    async readKeys(auth) {
+      readKeysCalls++
+      const email = auth.metadata.loginEmail
+      if (email === alice) {
+        return { auth, keys: [{ id: 1, name: "k1", key: "sk-alice-1", groupId: 1, groupName: "G1", protocol: "anthropic", usable: true }] }
+      }
+      return {
+        auth,
+        keys: [{ id: 2, name: "k2", key: "sk-bob-plugin", groupId: 2, groupName: "G2", protocol: "responses", usable: true }],
+        selected: { id: 2, key: "sk-bob-plugin", platform: "openai" },
+      }
+    },
+    async readUsage(auth) {
+      usageCalls++
+      return { user: auth.metadata.loginEmail, balance: "$9.99", windows: [] }
+    },
+    makePluginAuth(auth, keys, selected, email) {
+      return {
+        type: "api",
+        key: selected.key,
+        metadata: { ...auth.metadata, email, loginEmail: email, apiKeyId: selected.id },
+      }
+    },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(email, s, n) { return `${email} · ${n} · ${s}` },
+  })
+
+  const enabledSettings = createWithDisabled(false, false)
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    ...enabledSettings,
+    applied(_changes, plan) { lastLoggedPlan = plan },
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  async function post(route, body) {
+    const res = await fetch(base + route, {
+      method: "POST",
+      headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, ...(await res.json()) }
+  }
+
+  // 1. Disabling native-mode site works offline, deletes native card, keeps archived session
+  const disNatPreview = await post("preview", { account: aliceId, mode: "disable" })
+  assert.equal(disNatPreview.status, 200)
+  assert.equal(disNatPreview.disableSite, true)
+  assert.equal(readKeysCalls, 0)
+  assert.deepEqual(disNatPreview.changes.deleted.map((c) => c.id), ["sub2api-nat-1"])
+  assert.deepEqual(disNatPreview.references, [{ type: "agent", name: "agent1", models: ["sub2api-nat-1/claude-sonnet"] }])
+
+  const disNatApply = await post("apply", { id: disNatPreview.id })
+  assert.equal(disNatApply.status, 200)
+  assert.equal(lastLoggedPlan?.disableSite, true)
+
+  let auths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(auths[`native-sub2api-session#${aliceId}`].metadata.accessToken, "jwt-alice")
+  assert.equal(auths[`native-sub2api-session#${aliceId}`].metadata.sub2apiMode, "group")
+  assert.equal(auths[`native-sub2api-session#${aliceId}`].metadata.sub2apiSlot, "sub2api-nat")
+  assert.equal(auths[`native-sub2api-session#${aliceId}`].metadata.nativeCards, undefined)
+
+  // 2. Disabling plugin-mode site works offline, deletes plugin card, archives panel session with sub2apiMode: "plugin"
+  const disPlgPreview = await post("preview", { account: bobId, mode: "disable" })
+  assert.equal(disPlgPreview.status, 200)
+  assert.equal(disPlgPreview.disableSite, true)
+  assert.equal(readKeysCalls, 0)
+  assert.deepEqual(disPlgPreview.changes.deleted.map((c) => c.id), ["sub2api-plg"])
+  assert.deepEqual(disPlgPreview.references, [{ type: "agent", name: "agent2", models: ["sub2api-plg/gpt-5"] }])
+
+  await post("apply", { id: disPlgPreview.id })
+  auths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(auths[`sub2api-plg#${bobId}`], undefined)
+  assert.equal(auths[`native-sub2api-session#${bobId}`].metadata.accessToken, "jwt-bob")
+  assert.equal(auths[`native-sub2api-session#${bobId}`].metadata.sub2apiMode, "plugin")
+  assert.equal(auths[`native-sub2api-session#${bobId}`].metadata.sub2apiSlot, "sub2api-plg")
+
+  const providersAfterDisable = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.deepEqual(providersAfterDisable.providers, [])
+  assert.equal(providersAfterDisable.deleted.length, 2)
+
+  // 3. When slots are disabled: list() keeps slot binding + reports disabled, balances() skips disabled slots, prepare() blocks mode ops
+  const disabledSettings = createWithDisabled(true, true)
+  const disList = disabledSettings.list()
+  assert.equal(disList.sites.every((s) => s.disabled === true), true)
+  assert.equal(disList.balancePending, false)
+  assert.equal(disList.accounts.find((a) => a.id === aliceId).slotId, "sub2api-nat")
+  assert.deepEqual(disList.accounts.find((a) => a.id === aliceId).modes, [])
+  assert.equal(disList.accounts.find((a) => a.id === bobId).slotId, "sub2api-plg")
+  assert.deepEqual(disList.accounts.find((a) => a.id === bobId).modes, [])
+
+  const balResult = await disabledSettings.balances({})
+  assert.deepEqual(balResult, { balances: {} })
+  assert.equal(usageCalls, 0)
+
+  await assert.rejects(disabledSettings.prepare({ account: aliceId, mode: "group" }), /该站点已禁用/)
+  await assert.rejects(disabledSettings.prepare({ account: bobId, mode: "plugin" }), /该站点已禁用/)
+
+  // 4. Re-enabling slots restores both native and plugin providers cleanly without re-login
+  const reenabledSettings = createWithDisabled(false, false)
+  const restoreNat = await reenabledSettings.prepare({ account: aliceId, mode: "group" })
+  assert.deepEqual(restoreNat.changes.created.map((c) => c.id), ["sub2api-nat-1"])
+  await reenabledSettings.apply(restoreNat)
+
+  const restorePlg = await reenabledSettings.prepare({ account: bobId, mode: "plugin" })
+  assert.deepEqual(restorePlg.changes.created.map((c) => c.id), ["sub2api-plg"])
+  await reenabledSettings.apply(restorePlg)
+
+  const finalProviders = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.deepEqual(finalProviders.map((p) => p.id), ["sub2api-nat-1"])
+  const finalAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(finalAuths[`sub2api-plg#${bobId}`].key, "sk-bob-plugin")
+})

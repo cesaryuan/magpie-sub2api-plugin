@@ -1357,7 +1357,11 @@ function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
   const icon = validateIconValue(entry.icon)
   const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
   const nativeDefaults = sanitizeNativeConfig(entry.nativeDefaults)
-  return { id, name, explicitName: Boolean(rawName), site, icon, autoIcon, ...(Object.keys(nativeDefaults).length ? { nativeDefaults } : {}) }
+  return {
+    id, name, explicitName: Boolean(rawName), site, icon, autoIcon,
+    ...(entry.disabled === true ? { disabled: true } : {}),
+    ...(Object.keys(nativeDefaults).length ? { nativeDefaults } : {}),
+  }
 }
 
 function resolveProviderSlots(options) {
@@ -1384,6 +1388,7 @@ function resolveProviderSlots(options) {
       site: topSite,
       icon: topIcon,
       autoIcon: typeof opts.autoIcon === "boolean" ? opts.autoIcon : undefined,
+      ...(opts.disabled === true ? { disabled: true } : {}),
     })
   }
 
@@ -1696,6 +1701,7 @@ async function nativeSettings(input, options, slots) {
     input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, nativeProtocols, credentialsChanged, credentialUpdate,
     globalNativeDefaults,
     fetchNativeModels,
+    readUsage: (auth, opts) => usageOnce(auth, opts),
     siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
     readCachedSiteMeta: (site) => readCachedSiteMeta(input.directory, site),
     /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */
@@ -1723,6 +1729,8 @@ async function nativeSettings(input, options, slots) {
     applied({ created, updated, deleted }, plan) {
       if (plan?.removeAccount) {
         log(`已删除站点账号，删除 ${deleted.length} 个供应商，更新 ${updated.length} 个供应商`)
+      } else if (plan?.disableSite) {
+        log(`已禁用站点，删除 ${deleted.length} 个供应商，更新 ${updated.length} 个供应商`)
       } else {
         log(`供应商设置已保存，新增 ${created.length} 个，更新 ${updated.length} 个，删除 ${deleted.length} 个`)
       }
@@ -1738,7 +1746,7 @@ export default async function Sub2APIPlugin(input, options) {
   if (autoSiteMetaEnabled(input, options)) {
     const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(SITE_META_BOOT_TIMEOUT) : undefined
     for (const slot of slots) {
-      if (!slot.site || slot.autoIcon === false) continue
+      if (!slot.site || slot.disabled || slot.autoIcon === false) continue
       const cached = readCachedSiteMeta(input?.directory, slot.site)
       if (!cached.siteName) {
         void ensureSiteMeta(slot.site, { signal: bootSignal, enabled: true, dir: input?.directory }).catch(() => {})
@@ -1747,13 +1755,14 @@ export default async function Sub2APIPlugin(input, options) {
       }
     }
   }
+  if (slots[0]?.disabled) return {}
   return createSub2APIProvider(input, options, slots[0])
 }
 
 function makeSiteSlot(index) {
   return async function Sub2APISiteSlot(input, options) {
     const slot = resolveProviderSlots(options)[index + 1]
-    if (!slot) return {}
+    if (!slot || slot.disabled) return {}
     return createSub2APIProvider(input, options, slot)
   }
 }

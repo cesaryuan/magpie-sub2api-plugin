@@ -172,3 +172,27 @@ test('flat sites array creates independent named providers, auto-fetches omitted
     q.restore();
   }
 });
+
+test('disabled sites omit plugin provider registration while keeping enabled sibling slots active', async () => {
+  const { resolveProviderSlots } = pluginModule._internal;
+  const options = {
+    sites: [
+      { id: 'sub2api', name: 'Disabled Primary', site: SITE_A, disabled: true },
+      { id: 'site-b', name: 'Enabled Secondary', site: SITE_B },
+      { id: 'site-c', name: 'Disabled Tertiary', site: 'https://site-c.example.test', disabled: true },
+    ],
+  };
+  const slots = resolveProviderSlots(options);
+  assert.equal(slots[0].disabled, true);
+  assert.equal(slots[1].disabled, undefined);
+  assert.equal(slots[2].disabled, true);
+
+  const input = { magpie: false, client: { auth: { set: async () => {} } } };
+  const mainHooks = await pluginModule.default(input, options);
+  const slot1 = await pluginModule.Sub2APISite1(input, options);
+  const slot2 = await pluginModule.Sub2APISite2(input, options);
+
+  assert.deepEqual(mainHooks, {});
+  assert.equal(slot1.provider.id, 'sub2api-site-b');
+  assert.deepEqual(slot2, {});
+});

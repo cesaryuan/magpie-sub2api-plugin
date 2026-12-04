@@ -44,6 +44,12 @@
       unnamed: "未命名站点",
       draft: "待保存",
       active: "已启用",
+      disabledTag: "已禁用",
+      switchDisableTip: "禁用站点（将删除关联的供应商卡片，保留登录会话）",
+      switchEnableTip: "启用站点",
+      disabledSite: "已禁用站点。",
+      enabledSite: "已启用站点。",
+      siteDisabledHint: "该站点已禁用，关联供应商已移除。重新启用站点后可直接恢复供应商。",
       notLoggedIn: "未登录",
       count: (n) => `共 ${n} / ${MAX_SITES} 个站点`,
       countDefault: "默认模式 · 1 个 Sub2API 供应商",
@@ -51,9 +57,21 @@
       errUrl: "请输入有效的 HTTPS 根地址（本机支持 HTTP），不含 /v1 或 /api/v1",
       errIcon: "图标需为 https:// 或 data:image/ 地址",
       errRateLimit: "保存过于频繁，请 1 秒后再试。",
-      accountsHeading: "已登录账号",
-      accountsCount: (n) => `${n} 个账号`,
+      accountsHeading: "登录账号",
+      accountSignedIn: "已登录",
       accountsEmpty: "尚未登录此站点账号",
+      duplicateSiteBtn: "+ 添加同站站点",
+      duplicateSiteTip: "每个站点最多绑定 1 个账号；点击可基于当前地址新建一个独立站点以登录其他账号",
+      refreshBalance: "刷新余额",
+      refreshingBalance: "刷新中…",
+      refreshBalanceTip: "查询所有已登录站点账号的当前余额",
+      balanceLoading: "余额…",
+      balanceCheck: "查余额",
+      balanceExpired: "会话过期",
+      balanceUnavailable: "余额不可用",
+      balanceRefreshTip: "账户余额 · 点击刷新",
+      balanceExpiredTip: "登录会话已过期，请重新登录或删除账号",
+      balanceRetryTip: "点击重试查询余额",
       accountsSaveFirst: "保存站点地址后即可查看或登录账号。",
       accountsConnecting: "正在连接本地账号服务…",
       accountsConnectBtn: "连接查看账号",
@@ -97,19 +115,24 @@
       actionLoginPreview: "登录并预览",
       planning: "正在读取站点 Key 并计算变更…",
       planningDelete: "正在检查该账号关联的供应商配置…",
+      planningDisable: "正在检查禁用站点将删除的供应商…",
       applying: "正在应用变更…",
       deletingAccount: "正在删除账号…",
+      disablingSite: "正在禁用站点…",
       unchanged: "当前供应商已是最新状态，无需修改。",
       applySuccess: "变更已应用，可在 Magpie 供应商页面查看。",
       deleteAccountSuccess: "已删除站点账号。",
       unmatchedTitle: "其他已登录账号",
-      unmatchedHint: "未归属上方站点列表的账号，可直接切换模式或同步 Key。",
+      unmatchedHint: "未绑定到上方站点列表的账号（或同站超出 1 个的账号），可切换模式、查看余额或添加相同站点承接。",
       confirmTitle: "确认供应商变更",
       confirmApply: "确认应用",
       confirmDeleteAccountTitle: "确认删除账号",
       confirmDeleteAccountApply: "确认删除",
       confirmDeleteAccountNote: "将移除本地保存的登录会话，不会影响 Sub2API 站点上的账号和 API Key。",
       confirmDeleteAccountNoProviders: "当前无关联供应商卡片，仅清除本地登录记录。",
+      confirmDisableSiteTitle: "确认禁用站点",
+      confirmDisableSiteApply: "确认禁用",
+      confirmDisableSiteNote: "禁用站点将删除以下关联的供应商卡片，但会保留站点配置与本地登录会话，重新启用后可直接恢复。",
       confirmDeleteHint: "删除卡片会移除该卡片的模型选择与路由设置，历史用量记录会保留。",
       confirmSaveSession: "同时保存本次登录，便于之后同步 Key 或切换模式。",
       changeCreated: "新增",
@@ -121,6 +144,7 @@
       affectedTitle: "以下配置仍引用旧供应商",
       affectedHint: "切换后请重新为这些配置选择模型。",
       affectedHintDelete: "删除后请重新为这些配置选择模型。",
+      affectedHintDisable: "禁用后请重新为这些配置选择模型。",
       refAgent: "Agent",
       refGroup: "路由组",
       refProvider: "供应商",
@@ -307,6 +331,12 @@
       unnamed: "Untitled site",
       draft: "Unsaved",
       active: "Active",
+      disabledTag: "Disabled",
+      switchDisableTip: "Disable site (removes linked provider cards, keeps login session)",
+      switchEnableTip: "Enable site",
+      disabledSite: "Site disabled.",
+      enabledSite: "Site enabled.",
+      siteDisabledHint: "This site is disabled and its providers have been removed. Re-enable to restore.",
       notLoggedIn: "Not signed in",
       count: (n) => `${n} / ${MAX_SITES} sites`,
       countDefault: "Default · 1 Sub2API provider",
@@ -314,9 +344,21 @@
       errUrl: "Enter a valid HTTPS root URL (HTTP allowed for localhost) without /v1 or /api/v1",
       errIcon: "Icon must be an https:// URL or data:image/ URI",
       errRateLimit: "Please wait a second before saving again.",
-      accountsHeading: "Signed-in accounts",
-      accountsCount: (n) => `${n} account${n === 1 ? "" : "s"}`,
+      accountsHeading: "Account",
+      accountSignedIn: "Signed in",
       accountsEmpty: "No account signed in for this site",
+      duplicateSiteBtn: "+ Add same site",
+      duplicateSiteTip: "Each site supports at most 1 account; add another site entry with the same URL for multi-account",
+      refreshBalance: "Refresh balance",
+      refreshingBalance: "Refreshing…",
+      refreshBalanceTip: "Fetch current wallet balances for all signed-in accounts",
+      balanceLoading: "Balance…",
+      balanceCheck: "Balance",
+      balanceExpired: "Expired",
+      balanceUnavailable: "Unavailable",
+      balanceRefreshTip: "Account balance · Click to refresh",
+      balanceExpiredTip: "Session expired; sign in again or remove account",
+      balanceRetryTip: "Click to retry balance check",
       accountsSaveFirst: "Save the site URL to view or sign in accounts.",
       accountsConnecting: "Connecting to local account service…",
       accountsConnectBtn: "Connect to view accounts",
@@ -360,19 +402,24 @@
       actionLoginPreview: "Sign in & preview",
       planning: "Reading keys and preparing preview…",
       planningDelete: "Checking linked providers…",
+      planningDisable: "Checking providers to remove on disable…",
       applying: "Applying changes…",
       deletingAccount: "Removing account…",
+      disablingSite: "Disabling site…",
       unchanged: "Your providers are already up to date.",
       applySuccess: "Changes applied. View results in Providers.",
       deleteAccountSuccess: "Account removed.",
       unmatchedTitle: "Other signed-in accounts",
-      unmatchedHint: "Accounts not linked to a site row above.",
+      unmatchedHint: "Accounts not linked to a site row above (or extra accounts on the same URL).",
       confirmTitle: "Review provider changes",
       confirmApply: "Apply changes",
       confirmDeleteAccountTitle: "Remove account",
       confirmDeleteAccountApply: "Remove account",
       confirmDeleteAccountNote: "Removes the saved local session without affecting your remote Sub2API account or API keys.",
       confirmDeleteAccountNoProviders: "No linked provider cards remain; only the local login record will be removed.",
+      confirmDisableSiteTitle: "Disable site",
+      confirmDisableSiteApply: "Disable site",
+      confirmDisableSiteNote: "Disabling this site removes the provider cards below while keeping your site config and local session so you can restore them later.",
       confirmDeleteHint: "Removing a card clears its model picks and routing rules. Usage history is preserved.",
       confirmSaveSession: "This sign-in will be saved for future syncs and mode switches.",
       changeCreated: "Add",
@@ -384,6 +431,7 @@
       affectedTitle: "Still referencing old providers",
       affectedHint: "Choose new models for these configurations after switching.",
       affectedHintDelete: "Choose new models for these configurations after removal.",
+      affectedHintDisable: "Choose new models for these configurations after disabling.",
       refAgent: "Agent",
       refGroup: "Routing group",
       refProvider: "Provider",
@@ -841,6 +889,7 @@
       site: siteCheck.ok ? siteCheck.normalized : String(row.site || "").trim(),
       icon: String(row.icon || "").trim(),
       autoIcon: row.autoIcon !== false,
+      disabled: Boolean(row.disabled),
       nativeDefaults: sanitizeNativeConfig(row.nativeDefaults),
     };
   }
@@ -855,6 +904,7 @@
       cur.name !== prev.name ||
       cur.site !== prev.site ||
       cur.icon !== prev.icon ||
+      cur.disabled !== prev.disabled ||
       !nativeValuesEqual(cur.nativeDefaults, prev.nativeDefaults)
     );
   }
@@ -890,7 +940,7 @@
     });
   }
 
-  function makeRow({ id = "", name = "", site = "", icon = "", autoIcon = true, nativeDefaults = {}, isDraft = false }) {
+  function makeRow({ id = "", name = "", site = "", icon = "", autoIcon = true, disabled = false, nativeDefaults = {}, isDraft = false }) {
     const row = {
       _key: "r" + (nextRowKey++),
       id,
@@ -898,6 +948,7 @@
       site,
       icon,
       autoIcon: autoIcon !== false,
+      disabled: Boolean(disabled),
       nativeDefaults: sanitizeNativeConfig(nativeDefaults),
       isDraft,
       open: isDraft,
@@ -923,6 +974,7 @@
         site: topSite,
         icon: topIcon,
         autoIcon: opts.autoIcon !== false,
+        disabled: opts.disabled === true,
       }));
     }
     if (Array.isArray(opts.sites)) {
@@ -942,6 +994,7 @@
           site,
           icon,
           autoIcon: item.autoIcon !== false,
+          disabled: item.disabled === true,
           nativeDefaults: item.nativeDefaults,
         }));
       }
@@ -970,6 +1023,7 @@
       if (site) entry.site = site;
       if (icon) entry.icon = icon;
       if (row.autoIcon === false) entry.autoIcon = false;
+      if (row.disabled === true) entry.disabled = true;
       const nd = sanitizeNativeConfig(row.nativeDefaults);
       if (Object.keys(nd).length) entry.nativeDefaults = nd;
       sites.push(entry);
@@ -1037,6 +1091,7 @@
           site: row._saved.site,
           icon: row._saved.icon,
           autoIcon: row._saved.autoIcon,
+          disabled: row._saved.disabled,
           nativeDefaults: row._saved.nativeDefaults,
         });
       }
@@ -1084,6 +1139,9 @@
   let accounts = [];
   let siteMetaMap = new Map(); // normalizedSite -> { siteName, icon }
   let siteMetaFetching = false;
+  let balanceMap = new Map(); // accountId -> { balance?, amount?, error?, signIn?, fetchedAt }
+  let balanceLoadingIds = new Set();
+  let balancesRefreshingAll = false;
   let accountDrafts = new Map(); // accountId -> { mode, prune }
   let openSignInKey = ""; // row._key or "__other__"
   let signInDrafts = new Map(); // key -> { method, site, email, password, token, mode }
@@ -1094,6 +1152,7 @@
   const el = {
     title: document.getElementById("page-title"),
     subtitle: document.getElementById("page-subtitle"),
+    btnRefreshBalance: document.getElementById("btn-refresh-balance"),
     btnGlobalNative: document.getElementById("btn-global-native"),
     btnAdd: document.getElementById("btn-add"),
     btnAddBottom: document.getElementById("btn-add-bottom"),
@@ -1357,6 +1416,58 @@
     }
   }
 
+  function absorbBalances(entries) {
+    if (!isObject(entries)) return false;
+    let changed = false;
+    const validIds = new Set(accounts.map((a) => a.id));
+    for (const id of [...balanceMap.keys()]) {
+      if (!validIds.has(id)) {
+        balanceMap.delete(id);
+        changed = true;
+      }
+    }
+    for (const [id, entry] of Object.entries(entries)) {
+      if (!validIds.has(id) || !isObject(entry)) continue;
+      const prev = balanceMap.get(id);
+      if (JSON.stringify(prev) !== JSON.stringify(entry)) {
+        balanceMap.set(id, entry);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function activeBalanceAccountIds() {
+    const ids = computeProviderIds(rows);
+    const disabledSlotIds = new Set();
+    rows.forEach((r, index) => {
+      if (!r.isDraft && r.disabled) disabledSlotIds.add(ids[index]);
+    });
+    return accounts
+      .filter((acc) => !acc.slotId || !disabledSlotIds.has(acc.slotId))
+      .map((acc) => acc.id);
+  }
+
+  async function refreshBalances({ accountId = "", force = false } = {}) {
+    if (!isOnServiceOrigin()) return;
+    const targetIds = accountId ? [accountId] : activeBalanceAccountIds();
+    if (!targetIds.length) return;
+    for (const id of targetIds) balanceLoadingIds.add(id);
+    if (!accountId && force) balancesRefreshingAll = true;
+    render();
+    try {
+      const payload = (force || accountId)
+        ? { ...(accountId ? { account: accountId } : {}), force }
+        : undefined;
+      const data = await serviceRequest("balances", payload, { retries: 1 });
+      absorbBalances(data?.balances);
+    } catch {} finally {
+      for (const id of targetIds) balanceLoadingIds.delete(id);
+      if (!accountId && force) balancesRefreshingAll = false;
+      render();
+    }
+  }
+
   async function loadServiceAccounts({ retries = 4 } = {}) {
     if (!isOnServiceOrigin()) return;
     try {
@@ -1364,7 +1475,12 @@
       accounts = Array.isArray(data?.accounts) ? data.accounts : [];
       absorbSiteMeta(data?.sites);
       absorbSiteMeta(accounts);
+      const validIds = new Set(accounts.map((a) => a.id));
+      for (const id of [...balanceMap.keys()]) {
+        if (!validIds.has(id)) balanceMap.delete(id);
+      }
       for (const acc of accounts) {
+        if (acc.balance) balanceMap.set(acc.id, acc.balance);
         const existing = accountDrafts.get(acc.id);
         if (!existing || !MODES.includes(existing.mode)) {
           accountDrafts.set(acc.id, { mode: acc.mode || acc.modes?.[0] || "plugin", prune: false });
@@ -1374,6 +1490,10 @@
       serviceError = "";
       if (data?.metaPending) {
         void refreshSiteMetaInBackground();
+      }
+      const balanceTargets = activeBalanceAccountIds();
+      if (balanceTargets.length && (data?.balancePending || balanceTargets.some((id) => !balanceMap.has(id)))) {
+        void refreshBalances({ force: false });
       }
     } catch (err) {
       if (serviceState !== "expired") {
@@ -1387,7 +1507,7 @@
 
   async function persistSiteRows(targetRows, { successMessage = "", savedKey = "" } = {}) {
     const dict = t();
-    const { name, site, id, icon, autoIcon, sites, ...retained } = options;
+    const { name, site, id, icon, autoIcon, disabled, sites, ...retained } = options;
     if (isOnServiceOrigin() && serviceKey) {
       retained.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
     }
@@ -1478,6 +1598,7 @@
       row.site = row._saved.site;
       row.icon = row._saved.icon;
       row.autoIcon = row._saved.autoIcon;
+      row.disabled = row._saved.disabled;
       row.nativeDefaults = sanitizeNativeConfig(row._saved.nativeDefaults);
       row.confirmDelete = false;
     }
@@ -1496,6 +1617,32 @@
     render();
     const input = el.list.querySelector(`[data-row-key="${draft._key}"] .site-panel input`);
     if (input) input.focus();
+  }
+
+  function duplicateSiteRow(sourceRow) {
+    if (rows.length >= MAX_SITES) {
+      setNotice("err", `最多支持 ${MAX_SITES} 个站点`);
+      return;
+    }
+    setNotice("", "");
+    const check = validateSiteUrl(sourceRow.site);
+    const normalized = check.ok ? check.normalized : String(sourceRow.site || "").trim();
+    const draft = makeRow({
+      id: "",
+      name: "",
+      site: normalized,
+      icon: sourceRow.icon || "",
+      autoIcon: sourceRow.autoIcon !== false,
+      disabled: false,
+      nativeDefaults: sanitizeNativeConfig(sourceRow.nativeDefaults),
+      isDraft: true,
+    });
+    const idx = rows.findIndex((r) => r._key === sourceRow._key);
+    if (idx >= 0) rows.splice(idx + 1, 0, draft);
+    else rows.push(draft);
+    render();
+    const inputs = el.list.querySelectorAll(`[data-row-key="${draft._key}"] .site-panel input`);
+    if (inputs[1]) inputs[1].focus();
   }
 
   async function moveRowTo(from, to) {
@@ -1632,10 +1779,91 @@
         site: r._saved.site,
         icon: r._saved.icon,
         autoIcon: r._saved.autoIcon,
+        disabled: r._saved.disabled,
         nativeDefaults: r._saved.nativeDefaults,
       }));
     rows = rows.filter((r) => r._key !== row._key);
     await persistSiteRows(remaining, { successMessage: t().deletedSite });
+  }
+
+  async function persistSiteDisabled(row, nextDisabled, { successMessage = "" } = {}) {
+    const prevDisabled = Boolean(row.disabled);
+    row.disabled = nextDisabled;
+    const commitRows = rows
+      .filter((r) => !r.isDraft && r._saved)
+      .map((r) => ({
+        ...r,
+        id: r._saved.id,
+        name: r._saved.name,
+        site: r._saved.site,
+        icon: r._saved.icon,
+        autoIcon: r._saved.autoIcon,
+        disabled: r._key === row._key ? nextDisabled : r._saved.disabled,
+        nativeDefaults: r._saved.nativeDefaults,
+      }));
+    const ok = await persistSiteRows(commitRows, { successMessage, savedKey: "__toggle__" });
+    if (!ok) {
+      row.disabled = prevDisabled;
+      render();
+    }
+    return ok;
+  }
+
+  async function toggleSiteDisabled(row, nextDisabled) {
+    const dict = t();
+    if (globalBusy || savingKey) return;
+    if (row.isDraft) {
+      row.disabled = nextDisabled;
+      render();
+      return;
+    }
+    const idx = rows.indexOf(row);
+    const ids = computeProviderIds(rows);
+    const providerId = idx >= 0 ? ids[idx] : "";
+    const urlCheck = validateSiteUrl(row.site);
+    const normalizedSite = urlCheck.ok ? urlCheck.normalized : "";
+    const siteAccount = (serviceState === "ready" && providerId && normalizedSite)
+      ? (accounts.find((acc) => acc.slotId === providerId && acc.site === normalizedSite) || null)
+      : null;
+
+    if (nextDisabled) {
+      if (serviceState === "ready" && siteAccount) {
+        globalBusy = true;
+        setNotice("info", dict.planningDisable);
+        render();
+        try {
+          const plan = await serviceRequest("preview", { account: siteAccount.id, mode: "disable" });
+          const hasProviderChanges = Boolean(plan.changes?.deleted?.length || plan.changes?.updated?.length);
+          if (hasProviderChanges) {
+            setNotice("", "");
+            plan._disableRowKey = row._key;
+            pendingPlan = plan;
+            renderConfirmDialog(plan);
+            el.dialog.showModal();
+            reportSizeLater();
+            return;
+          }
+          await serviceRequest("apply", { id: plan.id });
+          balanceMap.delete(siteAccount.id);
+          balanceLoadingIds.delete(siteAccount.id);
+        } catch (err) {
+          setNotice("err", String(err?.message || err || ""));
+          return;
+        } finally {
+          globalBusy = false;
+          render();
+        }
+      }
+      await persistSiteDisabled(row, true, { successMessage: dict.disabledSite });
+      return;
+    }
+
+    const ok = await persistSiteDisabled(row, false, { successMessage: dict.enabledSite });
+    if (!ok || serviceState !== "ready" || !providerId || !normalizedSite) return;
+    const restored = accounts.find((acc) => acc.slotId === providerId && acc.site === normalizedSite);
+    if (restored && (!Array.isArray(restored.modes) || restored.modes.length === 0)) {
+      await runPreview({ account: restored.id, mode: restored.mode || "group", prune: false });
+    }
   }
 
   // ---- Provider Mode Preview & Apply ----
@@ -1673,34 +1901,48 @@
     if (!pendingPlan || applyingPlan) return;
     const dict = t();
     const isDelete = Boolean(pendingPlan.removeAccount);
+    const isDisable = Boolean(pendingPlan.disableSite);
+    const disableRowKey = pendingPlan._disableRowKey || "";
     const appliedAccount = pendingPlan.account;
     applyingPlan = true;
     el.confirmApply.disabled = true;
     el.confirmCancel.disabled = true;
-    el.confirmApply.textContent = isDelete ? dict.deletingAccount : dict.applying;
+    el.confirmApply.textContent = isDelete ? dict.deletingAccount : isDisable ? dict.disablingSite : dict.applying;
     try {
       await serviceRequest("apply", { id: pendingPlan.id });
       el.dialog.close();
       pendingPlan = null;
       openSignInKey = "";
-      if (isDelete) {
+      if (isDisable) {
+        balanceMap.delete(appliedAccount);
+        balanceLoadingIds.delete(appliedAccount);
+        const targetRow = rows.find((r) => r._key === disableRowKey);
+        if (targetRow) {
+          await persistSiteDisabled(targetRow, true, { successMessage: dict.disabledSite });
+        } else {
+          setNotice("ok", dict.disabledSite);
+          await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
+        }
+      } else if (isDelete) {
         accountDrafts.delete(appliedAccount);
+        balanceMap.delete(appliedAccount);
+        balanceLoadingIds.delete(appliedAccount);
         setNotice("ok", dict.deleteAccountSuccess);
-      } else {
-        setNotice("ok", dict.applySuccess);
-      }
-      await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
-      if (isDelete) {
+        await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
         setTimeout(() => {
           if (window.magpie?.visible !== false) {
             refreshActiveProviders().then(() => render());
           }
         }, 1500);
       } else {
+        balanceMap.delete(appliedAccount);
+        setNotice("ok", dict.applySuccess);
+        await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
         const fresh = accounts.find((a) => a.id === appliedAccount);
         if (fresh) {
           accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false });
         }
+        void refreshBalances({ accountId: appliedAccount, force: true });
       }
     } catch (err) {
       el.dialog.close();
@@ -1720,25 +1962,39 @@
   function renderConfirmDialog(plan) {
     const dict = t();
     const isDelete = Boolean(plan.removeAccount);
-    el.confirmTitle.textContent = isDelete ? dict.confirmDeleteAccountTitle : dict.confirmTitle;
+    const isDisable = Boolean(plan.disableSite);
+    const isDanger = isDelete || isDisable;
+    el.confirmTitle.textContent = isDisable
+      ? dict.confirmDisableSiteTitle
+      : isDelete
+        ? dict.confirmDeleteAccountTitle
+        : dict.confirmTitle;
     el.confirmCancel.textContent = dict.cancel;
-    el.confirmApply.className = isDelete ? "btn btn-danger-solid" : "btn btn-primary";
-    el.confirmApply.textContent = isDelete
-      ? (applyingPlan ? dict.deletingAccount : dict.confirmDeleteAccountApply)
-      : (applyingPlan ? dict.applying : dict.confirmApply);
-    const summaryParts = isDelete
+    el.confirmApply.className = isDanger ? "btn btn-danger-solid" : "btn btn-primary";
+    el.confirmApply.textContent = isDisable
+      ? (applyingPlan ? dict.disablingSite : dict.confirmDisableSiteApply)
+      : isDelete
+        ? (applyingPlan ? dict.deletingAccount : dict.confirmDeleteAccountApply)
+        : (applyingPlan ? dict.applying : dict.confirmApply);
+    const summaryParts = isDisable
       ? [
           plan.label,
-          dict.confirmDeleteAccountNote,
-          plan.changes?.deleted?.length
-            ? dict.confirmDeleteHint
-            : (!plan.changes?.updated?.length ? dict.confirmDeleteAccountNoProviders : ""),
-        ].filter(Boolean)
-      : [
-          plan.label,
+          dict.confirmDisableSiteNote,
           plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
-          plan.saveSession ? dict.confirmSaveSession : "",
-        ].filter(Boolean);
+        ].filter(Boolean)
+      : isDelete
+        ? [
+            plan.label,
+            dict.confirmDeleteAccountNote,
+            plan.changes?.deleted?.length
+              ? dict.confirmDeleteHint
+              : (!plan.changes?.updated?.length ? dict.confirmDeleteAccountNoProviders : ""),
+          ].filter(Boolean)
+        : [
+            plan.label,
+            plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
+            plan.saveSession ? dict.confirmSaveSession : "",
+          ].filter(Boolean);
     el.confirmSummary.textContent = summaryParts.join(" ");
 
     el.changes.replaceChildren();
@@ -1784,7 +2040,7 @@
     const refs = plan.references || [];
     el.affected.hidden = !refs.length;
     el.affectedTitle.textContent = dict.affectedTitle;
-    el.affectedHint.textContent = isDelete ? dict.affectedHintDelete : dict.affectedHint;
+    el.affectedHint.textContent = isDisable ? dict.affectedHintDisable : isDelete ? dict.affectedHintDelete : dict.affectedHint;
     const refKind = { agent: dict.refAgent, group: dict.refGroup, provider: dict.refProvider };
     el.affectedList.replaceChildren(...refs.map((ref) => {
       const li = document.createElement("li");
@@ -1866,13 +2122,13 @@
     return { wrap, input };
   }
 
-  function createInlineModeControls(acc, dict) {
+  function createInlineModeControls(acc, dict, { disabled = false } = {}) {
     const draft = getAccountDraft(acc);
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
     const currentPrimary = acc.mode || currentModes[0] || "";
     const isSwitching = currentPrimary && draft.mode !== currentPrimary;
     const canPrune = draft.mode !== "plugin" && currentModes.includes(draft.mode);
-    const busy = globalBusy || Boolean(savingKey);
+    const busy = globalBusy || Boolean(savingKey) || disabled;
 
     const wrap = document.createElement("div");
     wrap.className = "inline-account-bar";
@@ -1911,9 +2167,51 @@
     return { wrap, draft, canPrune };
   }
 
-  function createAccountSubRow(acc, dict) {
+  function createBalanceBadge(acc, dict) {
+    const entry = balanceMap.get(acc.id);
+    const loading = balanceLoadingIds.has(acc.id);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.disabled = globalBusy || Boolean(savingKey) || loading;
+    let cls = "balance-pill";
+    let text = dict.balanceCheck;
+    let tip = dict.balanceRetryTip;
+
+    if (loading) {
+      cls += " is-loading";
+      text = entry?.balance ? `${entry.balance} …` : dict.balanceLoading;
+      tip = dict.balanceRefreshTip;
+    } else if (entry?.balance) {
+      const low = typeof entry.amount === "number" && Number.isFinite(entry.amount) && entry.amount <= 0;
+      cls += low ? " is-zero" : " is-ok";
+      text = entry.balance;
+      tip = dict.balanceRefreshTip;
+    } else if (entry?.signIn === "expired") {
+      cls += " is-warn";
+      text = dict.balanceExpired;
+      tip = entry.error || dict.balanceExpiredTip;
+    } else if (entry?.error) {
+      cls += " is-err";
+      text = dict.balanceUnavailable;
+      tip = `${entry.error} · ${dict.balanceRetryTip}`;
+    } else {
+      cls += " is-muted";
+    }
+
+    btn.className = cls;
+    btn.textContent = text;
+    btn.dataset.tip = tip;
+    btn.title = tip;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      refreshBalances({ accountId: acc.id, force: true });
+    });
+    return btn;
+  }
+
+  function createAccountSubRow(acc, dict, { disabled = false } = {}) {
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
-    const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict);
+    const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict, { disabled });
     const busy = globalBusy || Boolean(savingKey);
 
     const deleteBtn = document.createElement("button");
@@ -1948,6 +2246,9 @@
       pill.textContent = dict.currentModePrefix + modeFullLabel(m, dict);
       identity.append(pill);
     }
+    if (!disabled) {
+      identity.append(createBalanceBadge(acc, dict));
+    }
 
     line.append(identity, controls);
 
@@ -1965,7 +2266,7 @@
       const pruneCb = document.createElement("input");
       pruneCb.type = "checkbox";
       pruneCb.checked = !!draft.prune;
-      pruneCb.disabled = busy;
+      pruneCb.disabled = busy || disabled;
       pruneCb.addEventListener("change", () => { draft.prune = pruneCb.checked; });
       pruneLbl.append(pruneCb, document.createTextNode(dict.pruneLabel));
       metaRow.append(pruneLbl);
@@ -2251,6 +2552,7 @@
         site: r._saved.site,
         icon: r._saved.icon,
         autoIcon: r._saved.autoIcon,
+        disabled: r._saved.disabled,
         nativeDefaults: r._key === row._key ? cleaned : r._saved.nativeDefaults,
       }));
     const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "" });
@@ -3102,6 +3404,14 @@
     el.title.textContent = dict.title;
     el.subtitle.textContent = dict.subtitle;
     const globalCount = countNativeOverrides(options.nativeDefaults);
+    if (el.btnRefreshBalance) {
+      const hasBalanceTargets = activeBalanceAccountIds().length > 0;
+      el.btnRefreshBalance.hidden = !(serviceState === "ready" && hasBalanceTargets);
+      el.btnRefreshBalance.textContent = balancesRefreshingAll ? dict.refreshingBalance : dict.refreshBalance;
+      el.btnRefreshBalance.dataset.tip = dict.refreshBalanceTip;
+      el.btnRefreshBalance.title = dict.refreshBalanceTip;
+      el.btnRefreshBalance.disabled = busy || balancesRefreshingAll || balanceLoadingIds.size > 0;
+    }
     el.btnGlobalNative.textContent = globalCount ? `${dict.globalNativeBtn} · ${globalCount}` : dict.globalNativeBtn;
     el.btnGlobalNative.dataset.tip = dict.nativeConfigTip;
     el.btnGlobalNative.title = dict.nativeConfigTip;
@@ -3123,16 +3433,16 @@
   }
 
   function renderUnmatched(dict) {
-    const configuredSites = new Set(
-      rows
-        .filter((r) => !r.isDraft)
-        .map((r) => {
-          const check = validateSiteUrl(r.site);
-          return check.ok ? check.normalized : "";
-        })
-        .filter(Boolean),
-    );
-    const unmatched = accounts.filter((acc) => !configuredSites.has(acc.site));
+    const ids = computeProviderIds(rows);
+    const activeSlotIds = new Set();
+    rows.forEach((r, index) => {
+      if (r.isDraft) return;
+      const siteUrlChanged = r._saved && normalizeRowSnapshot(r).site !== r._saved.site;
+      if (siteUrlChanged) return;
+      const check = validateSiteUrl(r.site);
+      if (check.ok && check.normalized) activeSlotIds.add(ids[index]);
+    });
+    const unmatched = accounts.filter((acc) => !acc.slotId || !activeSlotIds.has(acc.slotId));
     const drawerOpen = openSignInKey === "__other__";
     const showSection = serviceState === "ready" && (unmatched.length > 0 || drawerOpen);
     el.unmatchedSection.hidden = !showSection;
@@ -3218,14 +3528,13 @@
       const displayTitleOf = (r) => r.name.trim() || fetchedName || siteHostOf(r.site) || dict.unnamed;
       const titleText = displayTitleOf(row);
 
-      const siteAccounts = (!row.isDraft && !siteUrlChanged && serviceState === "ready" && normalizedSite)
-        ? accounts.filter((acc) => acc.site === normalizedSite)
-        : [];
-      const singleAcc = siteAccounts.length === 1 ? siteAccounts[0] : null;
+      const siteAccount = (!row.isDraft && !siteUrlChanged && serviceState === "ready" && normalizedSite)
+        ? (accounts.find((acc) => acc.slotId === providerId && acc.site === normalizedSite) || null)
+        : null;
       const drawerOpen = openSignInKey === row._key;
 
       const item = document.createElement("article");
-      item.className = "site-item" + (row.open ? " is-open" : "") + (row.isDraft ? " is-draft" : dirty ? " is-dirty" : "");
+      item.className = "site-item" + (row.open ? " is-open" : "") + (row.disabled ? " is-disabled" : "") + (row.isDraft ? " is-draft" : dirty ? " is-dirty" : "");
       item.dataset.rowKey = row._key;
 
       // ---- Compact Magpie-style Main Row ----
@@ -3277,14 +3586,17 @@
         draftTag.className = "status-draft";
         draftTag.textContent = dict.draft;
         line1.append(draftTag);
+      } else if (row.disabled) {
+        const disTag = document.createElement("span");
+        disTag.className = "status-disabled";
+        disTag.textContent = dict.disabledTag;
+        line1.append(disTag);
       }
 
       const subParts = [];
       if (host) subParts.push(host);
-      if (singleAcc) {
-        subParts.push(singleAcc.label.replace(/\s*·\s*[^·]+$/, "") || singleAcc.label);
-      } else if (siteAccounts.length > 1) {
-        subParts.push(dict.accountsCount(siteAccounts.length));
+      if (siteAccount) {
+        subParts.push(siteAccount.email || siteAccount.label.replace(/\s*·\s*[^·]+$/, "") || siteAccount.label);
       } else if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
         subParts.push(dict.notLoggedIn);
       }
@@ -3384,10 +3696,10 @@
         }
       }
 
-      if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
-        if (!row.open && singleAcc) {
-          right.append(createInlineModeControls(singleAcc, dict).wrap);
-        } else if (!row.open && siteAccounts.length === 0) {
+      if (!row.isDraft && !row.disabled && !siteUrlChanged && serviceState === "ready") {
+        if (!row.open && siteAccount) {
+          right.append(createBalanceBadge(siteAccount, dict), createInlineModeControls(siteAccount, dict).wrap);
+        } else if (!row.open && !siteAccount) {
           const btnSignIn = document.createElement("button");
           btnSignIn.type = "button";
           btnSignIn.className = "btn btn-sm btn-subtle";
@@ -3400,13 +3712,13 @@
             render();
           });
           right.append(btnSignIn);
-        } else if (siteAccounts.length > 0 && (row.open || siteAccounts.length > 1)) {
+        } else if (siteAccount && row.open) {
           const accBadge = document.createElement("span");
           accBadge.className = "mode-pill is-native";
-          accBadge.textContent = dict.accountsCount(siteAccounts.length);
+          accBadge.textContent = dict.accountSignedIn;
           right.append(accBadge);
         }
-      } else if (!row.isDraft && !siteUrlChanged && serviceState !== "connecting" && serviceState !== "panel_only" && canReachService()) {
+      } else if (!row.isDraft && !row.disabled && !siteUrlChanged && serviceState !== "connecting" && serviceState !== "panel_only" && canReachService()) {
         const btnConn = document.createElement("button");
         btnConn.type = "button";
         btnConn.className = "btn btn-sm btn-subtle";
@@ -3419,18 +3731,26 @@
         right.append(btnConn);
       }
 
-      const isPluginActive = activeProviders.has(providerId) || activeProviders.has(`${providerId}-plugin`);
-      const isNativeActive = siteAccounts.some((acc) => {
-        if (Array.isArray(acc.nativeIds) && acc.nativeIds.length) {
-          return acc.nativeIds.some((id) => activeProviders.has(id)) || activeProviders.size === 0;
-        }
-        return Array.isArray(acc.modes) && acc.modes.some((m) => m === "group" || m === "site");
-      });
-      if (!row.isDraft && (isPluginActive || isNativeActive)) {
-        const dot = document.createElement("span");
-        dot.className = "status-dot";
-        dot.textContent = dict.active;
-        right.append(dot);
+      if (!row.isDraft) {
+        const switchBtn = document.createElement("button");
+        switchBtn.type = "button";
+        switchBtn.className = "site-switch " + (row.disabled ? "is-off" : "is-on");
+        switchBtn.setAttribute("role", "switch");
+        switchBtn.setAttribute("aria-checked", String(!row.disabled));
+        const switchTip = row.disabled ? dict.switchEnableTip : dict.switchDisableTip;
+        switchBtn.setAttribute("aria-label", switchTip);
+        switchBtn.dataset.tip = switchTip;
+        switchBtn.title = switchTip;
+        switchBtn.disabled = busy;
+        const switchThumb = document.createElement("span");
+        switchThumb.className = "site-switch-thumb";
+        switchThumb.setAttribute("aria-hidden", "true");
+        switchBtn.append(switchThumb);
+        switchBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleSiteDisabled(row, !row.disabled);
+        });
+        right.append(switchBtn);
       }
 
       const chevron = document.createElement("button");
@@ -3462,7 +3782,7 @@
         const nextHost = siteHostOf(row.site);
         titleEl.textContent = nextTitle;
         idTag.textContent = computeProviderIds(rows)[index];
-        if (!singleAcc && siteAccounts.length === 0) {
+        if (!siteAccount) {
           subEl.textContent = nextHost || dict.sitePlaceholder;
         }
         if (showJson) {
@@ -3583,6 +3903,14 @@
           head.append(btnConn);
         }
         sub.append(head);
+      } else if (row.disabled) {
+        const note = document.createElement("p");
+        note.className = "field-hint";
+        note.textContent = dict.siteDisabledHint;
+        sub.append(note);
+        if (siteAccount) {
+          sub.append(createAccountSubRow(siteAccount, dict, { disabled: true }));
+        }
       } else {
         const accHead = document.createElement("div");
         accHead.className = "panel-accounts-head";
@@ -3590,15 +3918,27 @@
         accTitle.className = "panel-accounts-title";
         accTitle.textContent = dict.accountsHeading;
         const accCount = document.createElement("span");
-        accCount.textContent = siteAccounts.length ? dict.accountsCount(siteAccounts.length) : dict.accountsEmpty;
+        accCount.textContent = siteAccount ? dict.accountSignedIn : dict.accountsEmpty;
         accTitle.append(accCount);
         accHead.append(accTitle);
 
-        if (!drawerOpen) {
+        if (siteAccount) {
+          if (rows.length < MAX_SITES) {
+            const dupBtn = document.createElement("button");
+            dupBtn.type = "button";
+            dupBtn.className = "btn btn-sm btn-ghost";
+            dupBtn.textContent = dict.duplicateSiteBtn;
+            dupBtn.dataset.tip = dict.duplicateSiteTip;
+            dupBtn.title = dict.duplicateSiteTip;
+            dupBtn.disabled = busy;
+            dupBtn.addEventListener("click", () => duplicateSiteRow(row));
+            accHead.append(dupBtn);
+          }
+        } else if (!drawerOpen) {
           const addAccBtn = document.createElement("button");
           addAccBtn.type = "button";
-          addAccBtn.className = "btn btn-sm " + (siteAccounts.length ? "btn-ghost" : "btn-subtle");
-          addAccBtn.textContent = siteAccounts.length ? dict.addAccountBtn : dict.signInBtn;
+          addAccBtn.className = "btn btn-sm btn-subtle";
+          addAccBtn.textContent = dict.signInBtn;
           addAccBtn.disabled = busy;
           addAccBtn.addEventListener("click", () => {
             openSignInKey = row._key;
@@ -3608,11 +3948,9 @@
         }
         sub.append(accHead);
 
-        for (const acc of siteAccounts) {
-          sub.append(createAccountSubRow(acc, dict));
-        }
-
-        if (drawerOpen) {
+        if (siteAccount) {
+          sub.append(createAccountSubRow(siteAccount, dict));
+        } else if (drawerOpen) {
           sub.append(createSignInDrawer({
             drawerKey: row._key,
             slotId: providerId,
@@ -3635,6 +3973,9 @@
 
   // ---- Event Listeners ----
 
+  if (el.btnRefreshBalance) {
+    el.btnRefreshBalance.addEventListener("click", () => refreshBalances({ force: true }));
+  }
   el.btnGlobalNative.addEventListener("click", () => openNativeModal({ scope: "global" }));
   el.btnAdd.addEventListener("click", addDraftRow);
   el.btnAddBottom.addEventListener("click", addDraftRow);

@@ -4,11 +4,15 @@ import path from "node:path"
 import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
 import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue } from "./icon.mjs"
 import {
-  applyNativeProviders, existingNativeModes, existingNativeProviderIds, planNativeProviders, restoreNativeProviders, verifyNativePlan,
+  applyNativeProviders, existingNativeModes, existingNativeProviderIds, nativeBaseId, planNativeProviders,
+  restoreNativeProviders, verifyNativePlan,
 } from "./native-providers.mjs"
 import { resolveNativeConfig } from "./native-config.mjs"
 
 const ARCHIVE = "native-sub2api-session#"
+const BALANCE_CACHE_TTL = 60_000
+const BALANCE_ERROR_TTL = 15_000
+const BALANCE_CACHE_LIMIT = 64
 
 /** Hash the relay and account to identify a login without exposing its email in an auth key. */
 function accountId(site, email) {
@@ -52,11 +56,14 @@ function referencesFor(dir, plan) {
 
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
-  input, slots, readKeys, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
+  input, slots, readKeys, readUsage, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
   credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, fetchNativeModels,
 }) {
   const dir = input.directory
   const slotById = new Map(slots.map((slot) => [slot.id, slot]))
+  const pinnedSlots = slots.filter((slot) => slot.site)
+  const balanceCache = new Map()
+  const balanceFlights = new Map()
   let applyQueue = Promise.resolve()
 
   /** Collect persisted native card IDs for one account from its stored auth entries. */
@@ -124,7 +131,7 @@ export function createAccountSettings({
   }
 
   /** Resolve the configured site slot plus a safe persisted slot ID even if the site row was removed. */
-  function effectiveSlotFor(site, auth, fallbackProvider = "") {
+  function effectiveSlotFor(site, auth, fallbackProvider = "", { accountId: ownerId = "", bySlot = null } = {}) {
     const rawSaved = meta(auth, "sub2apiSlot")
     const savedSlotId = typeof rawSaved === "string" && rawSaved && !rawSaved.startsWith("native-sub2api-session")
       ? rawSaved
@@ -133,14 +140,65 @@ export function createAccountSettings({
       !fallbackProvider.startsWith("native-sub2api-session") && !fallbackProvider.startsWith(ARCHIVE)
       ? fallbackProvider
       : ""
-    const slot = pickSlot(site, undefined, savedSlotId || nonArchiveProvider)
-    const effectiveSlotId = slot?.id || (savedSlotId && savedSlotId !== "sub2api" ? savedSlotId : "")
+    let slot = pickSlot(site, undefined, savedSlotId || nonArchiveProvider)
+    if (slot?.site && bySlot instanceof Map) {
+      const occupant = bySlot.get(slot.id)
+      if (occupant && occupant !== ownerId) {
+        slot = slots.find((s) => !s.site) || null
+      }
+    }
+    const removedSlotId = savedSlotId && savedSlotId !== "sub2api" && !slotById.has(savedSlotId) ? savedSlotId : ""
+    const effectiveSlotId = slot?.id || removedSlotId
     return { slot, effectiveSlotId }
   }
 
-  /** Return account labels, modes, and cached site names/icons for immediate UI rendering. */
+  /** Assign at most one account to each pinned site slot deterministically (explicit affinity first, then same-URL). */
+  function assignSlots(accounts) {
+    const byAccount = new Map()
+    const bySlot = new Map()
+    const entriesList = [...accounts.entries()]
+    for (const [id, account] of entriesList) {
+      const session = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      const rawSaved = meta(session.auth, "sub2apiSlot")
+      const savedSlotId = typeof rawSaved === "string" && rawSaved && !rawSaved.startsWith("native-sub2api-session") ? rawSaved : ""
+      const pluginSlotId = !session.archived ? session.provider : ""
+      const candidate = slotById.get(savedSlotId) || slotById.get(pluginSlotId)
+      if (candidate && candidate.site === account.site && !bySlot.has(candidate.id)) {
+        byAccount.set(id, candidate)
+        bySlot.set(candidate.id, id)
+      }
+    }
+    for (const [id, account] of entriesList) {
+      if (byAccount.has(id)) continue
+      const freeSlot = pinnedSlots.find((slot) => !slot.disabled && slot.site === account.site && !bySlot.has(slot.id))
+      if (freeSlot) {
+        byAccount.set(id, freeSlot)
+        bySlot.set(freeSlot.id, id)
+      }
+    }
+    return { byAccount, bySlot }
+  }
+
+  /** Collect native base IDs for sibling pinned slots sharing the same site URL. */
+  function otherSlotBaseIdsFor(site, excludeSlotId = "") {
+    const bases = new Set()
+    for (const s of pinnedSlots) {
+      if (s.site === site && s.id !== excludeSlotId) {
+        bases.add(nativeBaseId(site, s.id, true))
+      }
+    }
+    return bases
+  }
+
+  function isFreshBalance(entry) {
+    if (!entry) return false
+    return Date.now() - entry.fetchedAt < (entry.balance ? BALANCE_CACHE_TTL : BALANCE_ERROR_TTL)
+  }
+
+  /** Return account labels, modes, cached balances, and cached site names/icons for immediate UI rendering. */
   function list() {
     const found = state()
+    const assignments = assignSlots(found.accounts)
     let metaPending = false
     const configuredSites = slots.filter((slot) => slot.site).map((slot) => {
       const cached = typeof readCachedSiteMeta === "function" ? readCachedSiteMeta(slot.site) : { icon: "", siteName: "", stale: true }
@@ -155,37 +213,144 @@ export function createAccountSettings({
         id: slot.id,
         name: slot.name,
         site: slot.site,
+        ...(slot.disabled ? { disabled: true } : {}),
         ...(siteName ? { siteName } : {}),
         ...(icon ? { icon } : {}),
       }
     })
+    const accounts = [...found.accounts].map(([id, account]) => {
+      const { site, email, entries } = account
+      const session = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+      const assignedSlot = assignments.byAccount.get(id) || null
+      const { slot, effectiveSlotId } = assignedSlot
+        ? { slot: assignedSlot, effectiveSlotId: assignedSlot.id }
+        : effectiveSlotFor(site, session.auth, session.archived ? "" : session.provider, { accountId: id, bySlot: assignments.bySlot })
+      const lookupOpts = {
+        slotId: effectiveSlotId,
+        slotPinned: Boolean(assignedSlot?.site),
+        knownCards: knownCardsFor(entries),
+        otherKnownIds: otherKnownIdsFor(found.accounts, id),
+        otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
+      }
+      const modes = existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)
+      const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase(), lookupOpts)
+      if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
+      const remembered = meta(session.auth, "sub2apiMode")
+      const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
+      const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
+      const cachedBalance = balanceCache.get(id)
+      return {
+        id, site, email, slotId: assignedSlot?.id || "", modes, nativeIds,
+        mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
+        label: formatAccountLabel(email, site, acctSiteName),
+        ...(acctSiteName ? { siteName: acctSiteName } : {}),
+        ...(/^data:image\//i.test(acctIcon) ? { icon: acctIcon } : {}),
+        ...(cachedBalance ? { balance: cachedBalance } : {}),
+      }
+    })
+    const balancePending = Boolean(
+      typeof readUsage === "function" &&
+      found.accounts.size > 0 &&
+      [...found.accounts.keys()].some((id) => !assignments.byAccount.get(id)?.disabled && !isFreshBalance(balanceCache.get(id))),
+    )
     return {
       sites: configuredSites,
       metaPending,
-      accounts: [...found.accounts].map(([id, account]) => {
-        const { site, email, entries } = account
-        const session = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
-        const { slot, effectiveSlotId } = effectiveSlotFor(site, session.auth, session.archived ? "" : session.provider)
-        const lookupOpts = {
-          slotId: effectiveSlotId,
-          slotPinned: Boolean(slot?.site),
-          knownCards: knownCardsFor(entries),
-          otherKnownIds: otherKnownIdsFor(found.accounts, id),
-        }
-        const modes = existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)
-        const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase(), lookupOpts)
-        if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
-        const remembered = meta(session.auth, "sub2apiMode")
-        const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
-        const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
-        return {
-          id, site, modes, nativeIds, mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
-          label: formatAccountLabel(email, site, acctSiteName),
-          ...(acctSiteName ? { siteName: acctSiteName } : {}),
-          ...(/^data:image\//i.test(acctIcon) ? { icon: acctIcon } : {}),
-        }
-      }),
+      balancePending,
+      accounts,
     }
+  }
+
+  /** Fetch and cache one account's wallet balance, deduplicating concurrent reads and saving rotated tokens. */
+  async function readAccountBalance(id, account, { force = false, signal } = {}) {
+    const cached = balanceCache.get(id)
+    if (!force && isFreshBalance(cached)) return cached
+    const inFlight = balanceFlights.get(id)
+    if (inFlight && (!force || inFlight.force)) return await inFlight.promise
+
+    const startedAt = Date.now()
+    const task = (async () => {
+      const source = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      if (typeof readUsage !== "function") {
+        return { error: "余额查询不可用", fetchedAt: Date.now() }
+      }
+      let res
+      try {
+        res = await readUsage(source.auth, {
+          signal,
+          async save(updated) {
+            if (typeof credentialsChanged !== "function" || typeof credentialUpdate !== "function") return
+            if (!source || !credentialsChanged(source.auth, updated)) return
+            const latest = state().auths[source.key]
+            if (latest && !credentialsChanged(source.auth, latest)) {
+              const next = credentialUpdate(latest, updated)
+              await put(source.key, next)
+            }
+          },
+        })
+      } catch (err) {
+        res = { error: err?.message || "余额查询失败" }
+      }
+      let entry
+      if (typeof res?.balance === "string" && res.balance) {
+        const amount = Number(res.balance.replace(/[^0-9.-]/g, ""))
+        entry = {
+          balance: res.balance,
+          ...(Number.isFinite(amount) ? { amount } : {}),
+          fetchedAt: Date.now(),
+        }
+      } else {
+        entry = {
+          error: res?.error || "余额不可用",
+          ...(res?.signIn ? { signIn: res.signIn } : {}),
+          fetchedAt: Date.now(),
+        }
+      }
+      const existing = balanceCache.get(id)
+      if (!existing || existing.fetchedAt <= startedAt || force) {
+        balanceCache.delete(id)
+        balanceCache.set(id, entry)
+        while (balanceCache.size > BALANCE_CACHE_LIMIT) {
+          balanceCache.delete(balanceCache.keys().next().value)
+        }
+      }
+      return entry
+    })()
+
+    balanceFlights.set(id, { force, promise: task })
+    try {
+      return await task
+    } finally {
+      if (balanceFlights.get(id)?.promise === task) balanceFlights.delete(id)
+    }
+  }
+
+  /** Fetch balances for one or all signed-in accounts using bounded concurrency. */
+  async function balances({ account: targetId = "", force = false } = {}) {
+    const found = state()
+    let targets
+    if (targetId) {
+      const acct = found.accounts.get(targetId)
+      if (!acct) return { balances: {} }
+      targets = [[targetId, acct]]
+    } else {
+      const assignments = assignSlots(found.accounts)
+      targets = [...found.accounts.entries()].filter(([id]) => !assignments.byAccount.get(id)?.disabled)
+    }
+    if (!targets.length) return { balances: {} }
+    const signal = AbortSignal.timeout(15_000)
+    const out = {}
+    let cursor = 0
+    const worker = async () => {
+      for (;;) {
+        const idx = cursor++
+        if (idx >= targets.length) return
+        const [id, account] = targets[idx]
+        out[id] = await readAccountBalance(id, account, { force, signal })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker))
+    return { balances: out }
   }
 
   /** Fetch missing site names and CSP-safe data-URI icons in parallel for the settings UI. */
@@ -238,13 +403,17 @@ export function createAccountSettings({
     if (!current?.entries?.length) {
       throw new Error("该账号已退出，请刷新后重试")
     }
+    const assignments = assignSlots(found.accounts)
     const { site, email, entries } = current
     const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
     const pluginEntries = entries.filter((entry) => !entry.archived)
     const knownCards = knownCardsFor(entries)
     const otherKnownIds = otherKnownIdsFor(found.accounts, selected)
     const siteName = cleanSiteName(meta(source.auth, "siteName"))
-    const { slot, effectiveSlotId } = effectiveSlotFor(site, source.auth, source.archived ? "" : source.provider)
+    const assignedSlot = assignments.byAccount.get(selected) || null
+    const { slot, effectiveSlotId } = assignedSlot
+      ? { slot: assignedSlot, effectiveSlotId: assignedSlot.id }
+      : effectiveSlotFor(site, source.auth, source.archived ? "" : source.provider, { accountId: selected, bySlot: assignments.bySlot })
     const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
     const cards = [...new Set(pluginEntries.map((entry) => entry.provider))].map((provider) => {
       const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !entries.some((entry) => entry.key === key))
@@ -269,9 +438,10 @@ export function createAccountSettings({
       exclusive: true,
       pluginCards: cards,
       slotId: effectiveSlotId,
-      slotPinned: Boolean(slot?.site),
+      slotPinned: Boolean(assignedSlot?.site),
       knownCards,
       otherKnownIds,
+      otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
     })
     return {
       plan,
@@ -289,9 +459,114 @@ export function createAccountSettings({
     }
   }
 
+  /** Preview disabling a site locally: remove linked provider cards while preserving panel session for re-enable. */
+  function prepareDisable(selected) {
+    if (typeof selected !== "string" || !selected) {
+      throw new Error("请选择要禁用的站点账号")
+    }
+    const found = state()
+    const current = found.accounts.get(selected)
+    if (!current?.entries?.length) {
+      throw new Error("该账号已退出，请刷新后重试")
+    }
+    const assignments = assignSlots(found.accounts)
+    const { site, email, entries } = current
+    const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+    const pluginEntries = entries.filter((entry) => !entry.archived)
+    const archive = entries.find((entry) => entry.archived)
+    const knownCards = knownCardsFor(entries)
+    const otherKnownIds = otherKnownIdsFor(found.accounts, selected)
+    const siteName = cleanSiteName(meta(source.auth, "siteName"))
+    const assignedSlot = assignments.byAccount.get(selected) || null
+    const { slot, effectiveSlotId } = assignedSlot
+      ? { slot: assignedSlot, effectiveSlotId: assignedSlot.id }
+      : effectiveSlotFor(site, source.auth, source.archived ? "" : source.provider, { accountId: selected, bySlot: assignments.bySlot })
+    const lookupOpts = {
+      slotId: effectiveSlotId,
+      slotPinned: Boolean(assignedSlot?.site),
+      knownCards,
+      otherKnownIds,
+      otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
+    }
+    const rememberedMode = meta(source.auth, "sub2apiMode") ||
+      (pluginEntries.length ? "plugin" : existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)[0] || "group")
+    const targetKey = archive?.key || (ARCHIVE + selected)
+    const old = entries.filter((entry) => entry.key !== targetKey)
+
+    const baseAuth = source.auth && typeof source.auth === "object" ? { ...source.auth } : {}
+    const rawMeta = baseAuth.metadata && typeof baseAuth.metadata === "object" && !Array.isArray(baseAuth.metadata)
+      ? { ...baseAuth.metadata }
+      : {}
+    if (!baseAuth.metadata || typeof baseAuth.metadata !== "object") {
+      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName"]) {
+        if (baseAuth[field] !== undefined && rawMeta[field] === undefined) rawMeta[field] = baseAuth[field]
+        delete baseAuth[field]
+      }
+    }
+    for (const field of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes", "nativeCards"]) {
+      delete baseAuth[field]
+      delete rawMeta[field]
+    }
+    const metadata = {
+      ...rawMeta,
+      site,
+      loginEmail: email,
+      sub2apiMode: rememberedMode,
+      ...(effectiveSlotId ? { sub2apiSlot: effectiveSlotId } : {}),
+      ...(siteName ? { siteName } : {}),
+    }
+    const next = { ...baseAuth, type: baseAuth.type || "api", key: "", metadata }
+
+    const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
+    const cards = [...new Set(pluginEntries.map((entry) => entry.provider))].map((provider) => {
+      const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
+      return {
+        id: provider,
+        name: slotById.get(provider)?.name || siteName || provider,
+        action: remains ? "updated" : "deleted",
+        accountOnly: remains,
+        role: "source",
+        account: email,
+      }
+    })
+    const plan = planNativeProviders({
+      configDir: dir,
+      site,
+      identity: email.toLowerCase(),
+      name,
+      icon: "",
+      keys: [],
+      mode: "delete",
+      prune: true,
+      exclusive: true,
+      pluginCards: cards,
+      slotId: effectiveSlotId,
+      slotPinned: Boolean(assignedSlot?.site),
+      knownCards,
+      otherKnownIds,
+      otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
+    })
+    return {
+      plan,
+      changes: plan.changes,
+      references: referencesFor(dir, plan),
+      account: selected,
+      slotId: "",
+      label: formatAccountLabel(email, site, siteName),
+      saveSession: false,
+      disableSite: true,
+      touched: [...new Set([targetKey, ...old.map((entry) => entry.key)])],
+      snapshot: found.auths,
+      next,
+      targetKey,
+      old,
+    }
+  }
+
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
   async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune }) {
     if (mode === "delete") return prepareDelete(selected)
+    if (mode === "disable") return prepareDisable(selected)
     let found = state()
     const current = found.accounts.get(selected)
     const signal = AbortSignal.timeout(45_000)
@@ -302,7 +577,14 @@ export function createAccountSettings({
       site = current.site
       auth = source.auth
     } else {
-      site = normalizeSite(slotById.get(slotId)?.site || address)
+      const requested = slotById.get(slotId)
+      if (requested?.disabled) {
+        throw new Error("该站点已禁用，请先启用站点")
+      }
+      if (requested?.site && address && normalizeSite(address) !== requested.site) {
+        throw new Error("所选站点地址与当前配置不一致，请刷新后重试")
+      }
+      site = normalizeSite(requested?.site || address)
       if (method === "password") auth = await login(site, enteredEmail?.trim(), password, { signal })
       else if (method === "token") auth = await loginWithToken(site, token, { signal })
       else throw new Error("请选择 Sub2API 登录方式")
@@ -311,17 +593,67 @@ export function createAccountSettings({
     const email = extractRawEmail(auth, site)
     if (!email) throw new Error("无法识别站点账号")
     const id = accountId(site, email)
+    const assignments = assignSlots(found.accounts)
     const previous = found.accounts.get(id)?.entries ?? []
     const pluginEntries = previous.filter((entry) => !entry.archived)
     const archive = previous.find((entry) => entry.archived)
-    const slot = pickSlot(site, selected ? undefined : slotId, meta(auth, "sub2apiSlot") || pluginEntries[0]?.provider)
-    if (mode === "plugin" && !slot) throw new Error("请先在站点设置保存此站点，再添加为插件供应商")
+
+    let slot = null
+    if (!selected && slotId) {
+      const requested = slotById.get(slotId)
+      if (requested?.site) {
+        const occupant = assignments.bySlot.get(requested.id)
+        if (occupant && occupant !== id) {
+          throw new Error("该站点已登录其他账号（每个站点最多支持 1 个账号），请先删除现有账号，或添加一个相同站点以登录多账号")
+        }
+        const existingBinding = assignments.byAccount.get(id)
+        if (existingBinding && existingBinding.id !== requested.id) {
+          throw new Error("该账号已在其他站点条目中登录，请使用其他账号或先删除原站点中的账号")
+        }
+        slot = requested
+      } else {
+        slot = requested || assignments.byAccount.get(id) ||
+          pinnedSlots.find((s) => !s.disabled && s.site === site && !assignments.bySlot.has(s.id)) ||
+          slots.find((s) => !s.site) || null
+      }
+    } else if (selected) {
+      const assigned = assignments.byAccount.get(id)
+      if (assigned) {
+        slot = assigned
+      } else {
+        const existingPlugin = pluginEntries.map((e) => slotById.get(e.provider)).find((s) => s && (!s.site || s.site === site))
+        if (mode === "plugin" && existingPlugin) {
+          const occupant = assignments.bySlot.get(existingPlugin.id)
+          if (!occupant || occupant === id) slot = existingPlugin
+        }
+        if (!slot) {
+          slot = pinnedSlots.find((s) => !s.disabled && s.site === site && (!assignments.bySlot.has(s.id) || assignments.bySlot.get(s.id) === id)) ||
+            slots.find((s) => !s.site) || null
+        }
+      }
+    } else {
+      slot = assignments.byAccount.get(id) ||
+        pinnedSlots.find((s) => !s.disabled && s.site === site && !assignments.bySlot.has(s.id)) ||
+        slots.find((s) => !s.site) || null
+    }
+
+    if (slot?.disabled) {
+      throw new Error("该站点已禁用，请先启用站点")
+    }
+
+    if (mode === "plugin" && !slot) {
+      const hasPinnedForSite = pinnedSlots.some((s) => s.site === site)
+      throw new Error(hasPinnedForSite
+        ? "该站点已绑定其他账号（每个站点最多支持 1 个账号），请先添加一个相同站点后再使用插件供应商"
+        : "请先在站点设置保存此站点，再添加为插件供应商")
+    }
     const target = mode === "plugin" ? pluginEntries.find((entry) => entry.provider === slot.id) : archive
     const targetKey = target?.key || (mode === "plugin" ? `${slot.id}#${id}` : ARCHIVE + id)
     const savedMode = meta(auth, "sub2apiMode")
     const knownCards = knownCardsFor(previous)
     const otherKnownIds = otherKnownIdsFor(found.accounts, id)
-    const lookupOpts = { slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds }
+    const otherBaseIds = otherSlotBaseIdsFor(site, slot?.id || "")
+    const lookupOpts = { slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds, otherBaseIds }
     const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
       existingNativeModes(dir, site, email.toLowerCase(), lookupOpts).some((kind) => kind !== mode)
     let expectedSource = source?.auth
@@ -373,6 +705,7 @@ export function createAccountSettings({
       ...(slot ? { sub2apiSlot: slot.id } : {}),
       ...(siteName ? { siteName } : {}),
       ...(icon ? { siteIcon: compactPersistedIcon(icon) } : {}) }
+    if (!slot) delete metadata.sub2apiSlot
     const next = { ...result.auth, metadata }
     if (mode === "plugin") {
       Object.assign(next, makePluginAuth(next, result.keys, result.selected, email))
@@ -415,7 +748,7 @@ export function createAccountSettings({
       keys: keysWithProtocol,
       mode, prune: prune === true, exclusive: true, pluginCards: cards,
       slotId: slot?.id || "", slotPinned: Boolean(slot?.site),
-      knownCards, otherKnownIds, nativeConfig, modelsByTarget,
+      knownCards, otherKnownIds, otherBaseIds, nativeConfig, modelsByTarget,
     })
     if (plan.nativeCards && Object.keys(plan.nativeCards).length) {
       next.metadata.nativeCards = plan.nativeCards
@@ -425,7 +758,7 @@ export function createAccountSettings({
     const touched = [...new Set([targetKey, ...old.map((entry) => entry.key)])]
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),
-      account: id, label: formatAccountLabel(email, site, siteName), saveSession: !source,
+      account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName), saveSession: !source,
       touched, snapshot: found.auths, next, targetKey, old,
     }
   }
@@ -436,7 +769,14 @@ export function createAccountSettings({
     if (JSON.stringify(referencesFor(dir, entry.plan)) !== JSON.stringify(entry.references)) {
       throw new Error("引用旧供应商的模型配置已变更，请重新预览")
     }
-    const { auths } = state()
+    const currentState = state()
+    const { auths } = currentState
+    if (!entry.removeAccount && entry.slotId) {
+      const occupant = assignSlots(currentState.accounts).bySlot.get(entry.slotId)
+      if (occupant && occupant !== entry.account) {
+        throw new Error("该站点已被其他账号占用，请重新预览")
+      }
+    }
     const slotsAffected = new Set(entry.touched.map((key) => key.split("#")[0]))
     /** Compare slot membership so a newly added shared login stays protected. */
     const related = (all) => Object.keys(all).filter((key) => slotsAffected.has(key.split("#")[0])).sort()
@@ -468,6 +808,7 @@ export function createAccountSettings({
       }
       throw error
     }
+    balanceCache.delete(entry.account)
   }
 
   /** Serialize confirmations so two previews cannot overwrite each other inside the host. */
@@ -477,5 +818,5 @@ export function createAccountSettings({
     return task
   }
 
-  return { list, siteMetaList: fetchSiteMetaList, prepare, apply }
+  return { list, siteMetaList: fetchSiteMetaList, balances, prepare, apply }
 }

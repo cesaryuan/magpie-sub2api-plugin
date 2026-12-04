@@ -44,6 +44,7 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(html.includes('<link rel="stylesheet" href="style.css">'));
   assert.ok(html.includes('<dialog id="confirmation"'));
   assert.ok(html.includes('<dialog id="native-config-dialog"'));
+  assert.ok(html.includes('id="btn-refresh-balance"'));
   assert.ok(html.includes('id="btn-global-native"'));
   // No top-level global Save button or detached "Manage providers" entry banner
   assert.equal(html.includes('id="btn-save"'), false);
@@ -69,10 +70,17 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.equal(appCode.includes('复用默认'), false);
   assert.equal(appCode.includes('管理供应商'), false);
   assert.ok(appCode.includes('btn.dataset.tip = item.tip'));
-  assert.ok(appCode.includes('for (const acc of siteAccounts)'));
+  assert.ok(appCode.includes('acc.slotId === providerId'));
+  assert.ok(appCode.includes('duplicateSiteRow'));
+  assert.ok(appCode.includes('createBalanceBadge'));
+  assert.ok(appCode.includes('refreshBalances'));
   assert.ok(appCode.includes('mode: "delete"'));
   assert.ok(appCode.includes('removeAccount'));
   assert.ok(appCode.includes('confirmDeleteAccountTitle'));
+  assert.ok(appCode.includes('site-switch'));
+  assert.ok(appCode.includes('mode: "disable"'));
+  assert.ok(appCode.includes('toggleSiteDisabled'));
+  assert.ok(appCode.includes('confirmDisableSiteTitle'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {
@@ -170,6 +178,37 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(ui.validateBrowserTokenJson('just-auth-token'), false);
   assert.equal(ui.validateBrowserTokenJson('{"auth_token":"at"}'), false);
   assert.equal(ui.validateBrowserTokenJson('{"refresh_token":"rt"}'), false);
+
+  // Duplicate site URLs produce distinct deduplicated provider IDs and round-trip cleanly
+  const dupRows = ui.optionsToRows({
+    sites: [
+      { id: 'wyz', name: 'WYZ 主号', site: 'https://wyz.example.com' },
+      { name: 'WYZ 主号', site: 'https://wyz.example.com' },
+      { site: 'https://same.example.com' },
+      { site: 'https://same.example.com' },
+    ],
+  });
+  const dupIds = structuredClone(ui.computeProviderIds(dupRows));
+  assert.deepEqual(dupIds, ['sub2api-wyz', 'sub2api-wyz-2', 'sub2api-same-example-com', 'sub2api-same-example-com-2']);
+  const dupSaved = structuredClone(ui.rowsToOptions(dupRows));
+  assert.deepEqual(resolveProviderSlots(dupSaved).map((s) => s.id), dupIds);
+
+  // Disabled state round-trips sparsely (omitted when false, preserved when true) and participates in dirty tracking
+  const disRows = ui.optionsToRows({
+    sites: [
+      { id: 'wyz', name: 'WYZ', site: 'https://wyz.example.com', disabled: true },
+      { id: 'on', name: 'ON', site: 'https://on.example.com' },
+    ],
+  });
+  assert.equal(disRows[0].disabled, true);
+  assert.equal(disRows[1].disabled, false);
+  assert.equal(ui.isRowDirty(disRows[0]), false);
+  disRows[0].disabled = false;
+  assert.equal(ui.isRowDirty(disRows[0]), true);
+  disRows[0].disabled = true;
+  const disOut = structuredClone(ui.rowsToOptions(disRows));
+  assert.equal(disOut.sites[0].disabled, true);
+  assert.equal('disabled' in disOut.sites[1], false);
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {

@@ -38,7 +38,7 @@ async function readInput(request) {
 }
 
 /** Serve the sync settings and the authenticated preview/apply endpoints. */
-export function createNativeSettings({ key, expires, list, siteMetaList, prepare, apply, applied }) {
+export function createNativeSettings({ key, expires, list, siteMetaList, balances, prepare, apply, applied }) {
   const plans = new Map()
   return createServer(async (request, response) => {
     const origin = request.headers.origin
@@ -74,7 +74,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
       response.end(JSON.stringify(value))
     }
 
-    if (!["/api/accounts", "/api/site-meta", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
+    if (!["/api/accounts", "/api/site-meta", "/api/balances", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
     response.setHeader("Access-Control-Allow-Origin", "null")
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
@@ -92,16 +92,24 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
       if (route === "/api/site-meta" && request.method === "GET") {
         return json(200, typeof siteMetaList === "function" ? await siteMetaList() : { sites: [] })
       }
+      if (route === "/api/balances" && request.method === "GET") {
+        return json(200, typeof balances === "function" ? await balances({}) : { balances: {} })
+      }
       if (request.method !== "POST") return json(405, { error: "请求方式不受支持" })
       const input = await readInput(request)
+      if (route === "/api/balances") {
+        const account = typeof input?.account === "string" ? input.account : ""
+        const force = input?.force === true
+        return json(200, typeof balances === "function" ? await balances({ account, force }) : { balances: {} })
+      }
       const now = Date.now()
       for (const [id, entry] of plans) if (entry.expires <= now) plans.delete(id)
       if (route === "/api/preview") {
-        if (typeof input?.account !== "string" || !["plugin", "site", "group", "delete"].includes(input.mode)) {
+        if (typeof input?.account !== "string" || !["plugin", "site", "group", "delete", "disable"].includes(input.mode)) {
           throw new Error("请选择账号和供应商模式")
         }
-        if (input.mode === "delete" && !input.account) {
-          throw new Error("请选择要删除的账号")
+        if ((input.mode === "delete" || input.mode === "disable") && !input.account) {
+          throw new Error(input.mode === "disable" ? "请选择要禁用的站点账号" : "请选择要删除的账号")
         }
         const plan = await prepare(input)
         const id = randomUUID()
@@ -114,6 +122,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
           id, changes: plan.changes, references: plan.references, account: plan.account,
           label: plan.label, saveSession: plan.saveSession,
           ...(plan.removeAccount ? { removeAccount: true } : {}),
+          ...(plan.disableSite ? { disableSite: true } : {}),
         })
       }
       if (route === "/api/apply") {

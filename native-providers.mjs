@@ -298,9 +298,16 @@ function pickAvailableId(preferred, providers, removedProviders, selfProvider = 
 
 /** Identify the account's saved native cards, including renamed cards and legacy GUID cards. */
 function nativeRecords(data, site, identity, {
-  verify = false, slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, keys = null,
+  verify = false, slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null, keys = null,
 } = {}) {
   const baseId = nativeBaseId(site, slotId, slotPinned)
+  const shadowedBySibling = (id) => {
+    if (!(otherBaseIds instanceof Set) || !otherBaseIds.size) return false
+    for (const other of otherBaseIds) {
+      if (other && other.length > baseId.length && (id === other || id.startsWith(`${other}-`))) return true
+    }
+    return false
+  }
   const legacySiteId = `native-sub2api-${digest(JSON.stringify([site, identity]))}`
   const legacyGroupPrefix = `${legacySiteId}-g-`
   const trackedSiteId = typeof knownCards?.site === "string" && knownCards.site ? knownCards.site : ""
@@ -358,7 +365,7 @@ function nativeRecords(data, site, identity, {
       } else {
         const prefix = `${baseId}-`
         for (const id of allIds) {
-          if (!id.startsWith(prefix)) continue
+          if (!id.startsWith(prefix) || shadowedBySibling(id)) continue
           const suffix = id.slice(prefix.length)
           if (!suffix || !/^[a-z0-9._-]+$/.test(suffix)) continue
           if (!hasKnownTracking || keyIdSet?.has(suffix)) {
@@ -388,7 +395,7 @@ function nativeRecords(data, site, identity, {
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
   configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
-  slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null,
+  slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
   nativeConfig = null, modelsByTarget = null,
 }) {
   const file = providerFile(configDir)
@@ -398,7 +405,7 @@ export function planNativeProviders({
     ? nativeConfig
     : resolveNativeConfig(nativeConfig?.global, nativeConfig?.site)
   const { baseId, legacySiteId, legacyGroupPrefix, records } = nativeRecords(data, site, identity, {
-    verify: mode !== "delete", slotId, slotPinned, knownCards, otherKnownIds, keys,
+    verify: mode !== "delete", slotId, slotPinned, knownCards, otherKnownIds, otherBaseIds, keys,
   })
 
   const changes = { created: [], updated: [], deleted: [] }
