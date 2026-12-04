@@ -1597,3 +1597,179 @@ test("parsePaymentRechargeRate, readSiteRechargeRate, and POST /api/site-recharg
   assert.equal(updatedAuths[`native-sub2api-session#${acctHash}`].metadata.accessToken, "fresh-jwt")
   assert.equal(updatedAuths[`native-sub2api-session#${acctHash}`].metadata.refreshToken, "new-rt")
 })
+
+test("autoReadTopUpRate probes recharge rate on first login and ignores failures or explicit overrides", async (t) => {
+  const { configDir, file } = fixture(t)
+  const readProviders = () => JSON.parse(fs.readFileSync(file, "utf8")).providers || []
+  const siteAuto = "https://auto-rate.example.test"
+  const siteFail = "https://no-rate.example.test"
+  const sitePreset = "https://preset-rate.example.test"
+  const siteCleared = "https://cleared-rate.example.test"
+  const authFile = path.join(configDir, "plugin-auth.json")
+  fs.writeFileSync(authFile, JSON.stringify({}))
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (url.endsWith("/api/v1/auth/login")) {
+      const body = JSON.parse(init.body)
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { access_token: `at-${body.email}`, refresh_token: `rt-${body.email}`, expires_in: 3600, user: { email: body.email } },
+      }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return originalFetch(input, init)
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const rateCalls = []
+  let failMode = "ok"
+  const accountSettings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [
+      { id: "sub2api-auto", name: "AutoSite", site: siteAuto },
+      { id: "sub2api-fail", name: "NoRateSite", site: siteFail },
+      { id: "sub2api-preset", name: "PresetSite", site: sitePreset, nativeDefaults: { topUpRate: 0.5 } },
+      { id: "sub2api-cleared", name: "ClearedSite", site: siteCleared, nativeDefaults: { topUpRate: null } },
+    ],
+    async readKeys(auth) {
+      return {
+        auth,
+        keys: [{ id: 21, name: "main", key: "sk-auto-rate-1", groupId: 1, groupName: "Claude", protocol: "anthropic", usable: true }],
+      }
+    },
+    async readRechargeRate(target, opts) {
+      rateCalls.push({ site: typeof target === "string" ? target : target?.metadata?.site, hasSignal: opts?.signal instanceof AbortSignal })
+      if (failMode === "throw") throw new Error("boom")
+      if (failMode === "unsupported") return { ok: false, reason: "unsupported" }
+      return { ok: true, multiplier: 12.5, topUpRate: 0.08, currency: "CNY", source: "checkout-info" }
+    },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail: (auth) => auth.metadata.email || auth.metadata.loginEmail,
+    formatAccountLabel: (email, s) => `${email} · ${s}`,
+  })
+
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    ...accountSettings,
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  // Bounded timeoutMs on /api/site-recharge-rate forwards AbortSignal cleanly
+  const rateProbeRes = await originalFetch(base + "site-recharge-rate", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ site: siteAuto, slot: "", timeoutMs: 2000 }),
+  })
+  assert.equal(rateProbeRes.status, 200)
+  assert.equal((await rateProbeRes.json()).topUpRate, 0.08)
+  assert.equal(rateCalls.at(-1).hasSignal, true)
+
+  // Stage 2 happy path: first login with autoReadTopUpRate returns autoTopUpRate and sets provider topUpRate
+  rateCalls.length = 0
+  const previewRes = await originalFetch(base + "preview", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({
+      account: "",
+      slot: "sub2api-auto",
+      site: siteAuto,
+      method: "password",
+      email: "user@example.test",
+      password: "pw",
+      mode: "group",
+      prune: false,
+      autoReadTopUpRate: true,
+    }),
+  })
+  assert.equal(previewRes.status, 200)
+  const previewJson = await previewRes.json()
+  assert.equal(previewJson.autoTopUpRate, 0.08)
+  assert.equal(rateCalls.length, 1)
+
+  const applyRes = await originalFetch(base + "apply", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ id: previewJson.id }),
+  })
+  assert.equal(applyRes.status, 200)
+  const autoProviders = readProviders().filter((p) => String(p.anthropic || p.chat || p.modelsURL || "").startsWith(siteAuto))
+  assert.equal(autoProviders.length, 1)
+  assert.equal(autoProviders[0].topUpRate, 0.08)
+
+  // Non-fatal failure/unsupported path: preview & apply still succeed cleanly without topUpRate
+  failMode = "throw"
+  const failPreviewRes = await originalFetch(base + "preview", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({
+      account: "",
+      slot: "sub2api-fail",
+      site: siteFail,
+      method: "password",
+      email: "user2@example.test",
+      password: "pw",
+      mode: "group",
+      prune: false,
+      autoReadTopUpRate: true,
+    }),
+  })
+  assert.equal(failPreviewRes.status, 200)
+  const failPreviewJson = await failPreviewRes.json()
+  assert.equal("autoTopUpRate" in failPreviewJson, false)
+
+  const failApplyRes = await originalFetch(base + "apply", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ id: failPreviewJson.id }),
+  })
+  assert.equal(failApplyRes.status, 200)
+  const failProviders = readProviders().filter((p) => String(p.anthropic || p.chat || p.modelsURL || "").startsWith(siteFail))
+  assert.equal(failProviders.length, 1)
+  assert.equal("topUpRate" in failProviders[0], false)
+
+  // Explicit preset or explicit null topUpRate skips readRechargeRate and keeps slot setting
+  failMode = "ok"
+  rateCalls.length = 0
+  const presetPlan = await accountSettings.prepare({
+    account: "",
+    slot: "sub2api-preset",
+    site: sitePreset,
+    method: "password",
+    email: "preset@example.test",
+    password: "pw",
+    mode: "group",
+    autoReadTopUpRate: true,
+  })
+  const clearedPlan = await accountSettings.prepare({
+    account: "",
+    slot: "sub2api-cleared",
+    site: siteCleared,
+    method: "password",
+    email: "cleared@example.test",
+    password: "pw",
+    mode: "group",
+    autoReadTopUpRate: true,
+  })
+  assert.equal(rateCalls.length, 0)
+  assert.equal("autoTopUpRate" in presetPlan, false)
+  assert.equal("autoTopUpRate" in clearedPlan, false)
+})

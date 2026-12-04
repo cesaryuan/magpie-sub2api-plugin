@@ -354,7 +354,7 @@ export function createAccountSettings({
   }
 
   /** Probe the site's built-in payment/settings endpoints for topUpRate (balance_recharge_multiplier). */
-  async function siteRechargeRate({ site: rawSite, slot: slotId = "" } = {}) {
+  async function siteRechargeRate({ site: rawSite, slot: slotId = "", timeoutMs = 10_000 } = {}) {
     const site = normalizeSite(rawSite)
     if (typeof readRechargeRate !== "function") {
       return { ok: false, reason: "unsupported", message: "当前服务不支持读取站点充值配置，请手动填写。" }
@@ -372,7 +372,10 @@ export function createAccountSettings({
         }
       }
     }
-    const signal = AbortSignal.timeout(10_000)
+    const clampedTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(500, Math.min(10_000, Math.round(timeoutMs)))
+      : 10_000
+    const signal = AbortSignal.timeout(clampedTimeout)
     if (account?.entries?.length) {
       const source = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
       return await readRechargeRate(source.auth, {
@@ -602,7 +605,7 @@ export function createAccountSettings({
   }
 
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
-  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune }) {
+  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, autoReadTopUpRate }) {
     if (mode === "delete") return prepareDelete(selected)
     if (mode === "disable") return prepareDisable(selected)
     let found = state()
@@ -773,7 +776,27 @@ export function createAccountSettings({
         : [nativeProtocol(result.auth, key)]
       return { ...key, protocol: protocols[0], ...(protocols.length > 1 ? { protocols } : {}) }
     })
-    const nativeConfig = resolveNativeConfig(globalNativeDefaults, slot?.nativeDefaults)
+    let autoTopUpRate = null
+    if (
+      autoReadTopUpRate === true &&
+      !source &&
+      slot?.site &&
+      !Object.prototype.hasOwnProperty.call(slot.nativeDefaults || {}, "topUpRate") &&
+      typeof readRechargeRate === "function"
+    ) {
+      try {
+        const timeoutSig = AbortSignal.timeout(3_500)
+        const rateSig = typeof AbortSignal?.any === "function" ? AbortSignal.any([signal, timeoutSig]) : timeoutSig
+        const rateRes = await readRechargeRate(result.auth, { signal: rateSig })
+        if (rateRes?.ok && typeof rateRes.topUpRate === "number" && Number.isFinite(rateRes.topUpRate) && rateRes.topUpRate > 0) {
+          autoTopUpRate = rateRes.topUpRate
+        }
+      } catch {}
+    }
+    const effectiveSlotDefaults = autoTopUpRate
+      ? { ...(slot?.nativeDefaults || {}), topUpRate: autoTopUpRate }
+      : slot?.nativeDefaults
+    const nativeConfig = resolveNativeConfig(globalNativeDefaults, effectiveSlotDefaults)
     let modelsByTarget = null
     if (mode !== "plugin" && keysWithProtocol.length && nativeConfig.effective.modelSelection === "all" && typeof fetchNativeModels === "function") {
       try {
@@ -797,6 +820,7 @@ export function createAccountSettings({
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),
       account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName), saveSession: !source,
+      ...(autoTopUpRate ? { autoTopUpRate } : {}),
       touched, snapshot: found.auths, next, targetKey, old,
     }
   }

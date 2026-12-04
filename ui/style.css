@@ -1466,7 +1466,7 @@ body {
 
 .ed-grid {
   display: grid;
-  grid-template-columns: fit-content(132px) minmax(0, 1fr);
+  grid-template-columns: fit-content(158px) minmax(0, 1fr);
   gap: 10px 14px;
   align-items: first baseline;
 }
@@ -1480,6 +1480,20 @@ body {
   justify-content: flex-end;
   gap: 5px;
   line-height: 1.4;
+}
+
+.ed-label.has-badge {
+  color: var(--s2a-ink);
+}
+
+.ed-badge-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ed-badge-slot:empty {
+  display: none;
 }
 
 .ed-label.is-top {
@@ -1683,6 +1697,7 @@ body {
   min-width: 0;
 }
 
+.ed-badge,
 .ed-override-chip {
   border: none;
   background: var(--s2a-accent-soft);
@@ -1697,9 +1712,48 @@ body {
   white-space: nowrap;
 }
 
-.ed-override-chip:hover {
+.ed-badge.is-site,
+.ed-override-chip.is-site {
+  background: var(--s2a-accent-soft);
+  color: var(--s2a-accent);
+}
+
+.ed-badge.is-modified {
+  background: var(--s2a-warn-bg);
+  color: var(--s2a-warn);
+}
+
+button.ed-badge:hover,
+button.ed-override-chip:hover {
   filter: brightness(0.95);
   text-decoration: line-through;
+}
+
+.ed-badge.is-static {
+  cursor: default;
+}
+
+.cfg-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 4px;
+  margin-left: 2px;
+  white-space: nowrap;
+}
+
+.cfg-badge.is-site {
+  background: var(--s2a-accent-soft);
+  color: var(--s2a-accent);
+}
+
+.cfg-badge.is-modified {
+  background: var(--s2a-warn-bg);
+  color: var(--s2a-warn);
 }
 
 .ed-adv {

@@ -91,6 +91,23 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(appCode.includes('ed-inline-action'));
   assert.ok(appCode.includes('showSite: false'));
   assert.ok(appCode.includes('accountDisplayText'));
+  assert.ok(appCode.includes('shouldAutoProbeTopUpRate'));
+  assert.ok(appCode.includes('applyAutoTopUpRate'));
+  assert.ok(appCode.includes('pendingAutoTopUpKeys'));
+  assert.ok(appCode.includes('autoReadTopUpRate'));
+  assert.ok(appCode.includes('ed-badge'));
+  assert.ok(appCode.includes('is-modified'));
+  assert.ok(appCode.includes('is-site'));
+  assert.ok(appCode.includes('cfg-badge'));
+  assert.ok(appCode.includes('modifiedBadge'));
+  assert.ok(appCode.includes('nativeFieldBadgeStatus'));
+  assert.ok(appCode.includes('countNativeFieldStatuses'));
+
+  const cssCode = fs.readFileSync(path.join(ROOT, 'ui', 'style.css'), 'utf8');
+  assert.ok(cssCode.includes('.ed-badge'));
+  assert.ok(cssCode.includes('.ed-badge.is-modified'));
+  assert.ok(cssCode.includes('.ed-badge.is-site'));
+  assert.ok(cssCode.includes('.cfg-badge'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {
@@ -240,6 +257,76 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
     'cesaryuan@qq.com',
   );
   assert.equal(ui.accountDisplayText({ email: 'cesaryuan@qq.com', label: '' }, { showSite: true }), 'cesaryuan@qq.com');
+
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: true, disabled: false, nativeDefaults: {} }), true);
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: true, disabled: false, nativeDefaults: { maxConcurrency: 4 } }), true);
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: true, disabled: true, nativeDefaults: {} }), false);
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: false, disabled: false, nativeDefaults: {} }), false);
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: true, disabled: false, nativeDefaults: { topUpRate: 0.1 } }), false);
+  assert.equal(ui.shouldAutoProbeTopUpRate({ isDraft: true, disabled: false, nativeDefaults: { topUpRate: null } }), false);
+
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({}, 0.07142)), { topUpRate: 0.0714 });
+  assert.deepEqual(
+    structuredClone(ui.applyAutoTopUpRate({ maxConcurrency: 4, unlisted: false }, 0.1)),
+    { maxConcurrency: 4, unlisted: false, topUpRate: 0.1 },
+  );
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({ topUpRate: 0.5 }, 0.07)), { topUpRate: 0.5 });
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({ topUpRate: null }, 0.07)), { topUpRate: null });
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({ maxConcurrency: 4 }, 0)), { maxConcurrency: 4 });
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({}, -1)), {});
+  assert.deepEqual(structuredClone(ui.applyAutoTopUpRate({}, 1001)), {});
+
+  // Badge status helpers for global defaults ("modified") and site overrides ("site")
+  assert.equal(ui.nativeFieldBadgeStatus('nameTemplate', '', { scope: 'global' }), '');
+  assert.equal(ui.nativeFieldBadgeStatus('nameTemplate', ui.DEFAULT_NAME_TEMPLATE, { scope: 'global' }), '');
+  assert.equal(ui.nativeFieldBadgeStatus('topUpRate', null, { scope: 'global' }), '');
+  assert.equal(ui.nativeFieldBadgeStatus('topUpRate', '', { scope: 'global' }), '');
+  assert.equal(ui.nativeFieldBadgeStatus('unlisted', true, { scope: 'global' }), '');
+
+  assert.equal(ui.nativeFieldBadgeStatus('unlisted', false, { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('routing', 'rotate', { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('topUpRate', '0.0700', { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('maxConcurrency', '5', { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('headers', [['X-A', '1']], { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('extraBody', '{"b":2,"a":1}', { scope: 'global' }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('replyHeaders', 'X-Trace', { scope: 'global' }), 'modified');
+
+  assert.equal(
+    ui.nativeFieldValueEqual('extraBody', { a: 1, b: 2 }, '{\n  "b": 2,\n  "a": 1\n}'),
+    true,
+  );
+  assert.equal(
+    ui.nativeFieldValueEqual('headers', { 'X-A': '1', 'X-B': '2' }, [['X-B', '2'], ['X-A', '1']]),
+    true,
+  );
+
+  const globalCfg = { unlisted: false, routing: 'rotate', topUpRate: 0.1, extraBody: { a: 1, b: 2 } };
+  assert.equal(ui.nativeFieldBadgeStatus('modelSelection', 'all', { scope: 'site', globalConfig: globalCfg }), '');
+  assert.equal(ui.nativeFieldBadgeStatus('unlisted', false, { scope: 'site', globalConfig: globalCfg }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('routing', 'rotate', { scope: 'site', globalConfig: globalCfg }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('extraBody', '{"b": 2, "a": 1}', { scope: 'site', globalConfig: globalCfg }), 'modified');
+  assert.equal(ui.nativeFieldBadgeStatus('unlisted', true, { scope: 'site', globalConfig: globalCfg }), 'site');
+  assert.equal(ui.nativeFieldBadgeStatus('topUpRate', null, { scope: 'site', globalConfig: globalCfg }), 'site');
+  assert.equal(ui.nativeFieldBadgeStatus('priceRate', '0.5', { scope: 'site', globalConfig: globalCfg }), 'site');
+
+  assert.deepEqual(
+    structuredClone(ui.countNativeFieldStatuses(globalCfg, { scope: 'global' })),
+    { siteCount: 0, modifiedCount: 4 },
+  );
+  assert.deepEqual(
+    structuredClone(ui.countNativeFieldStatuses(
+      { unlisted: true, topUpRate: null, routing: 'rotate' },
+      { scope: 'site', globalConfig: globalCfg },
+    )),
+    { siteCount: 2, modifiedCount: 2 },
+  );
+  assert.deepEqual(
+    structuredClone(ui.countNativeFieldStatuses(
+      { unlisted: true, topUpRate: null },
+      { scope: 'site', globalConfig: globalCfg, keys: new Set(['routing', 'topUpRate', 'extraBody']) },
+    )),
+    { siteCount: 1, modifiedCount: 2 },
+  );
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {

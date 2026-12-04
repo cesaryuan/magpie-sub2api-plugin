@@ -137,10 +137,14 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
       if (route === "/api/site-recharge-rate") {
         const site = normalizeSite(input?.site)
         const slot = typeof input?.slot === "string" ? input.slot : ""
+        const rawTimeout = input?.timeoutMs
+        const timeoutMs = typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0
+          ? Math.max(500, Math.min(10_000, Math.round(rawTimeout)))
+          : undefined
         if (typeof siteRechargeRate !== "function") {
           return json(200, { ok: false, reason: "unsupported", message: "当前服务不支持读取站点充值配置，请手动填写。" })
         }
-        return json(200, await siteRechargeRate({ site, slot }))
+        return json(200, await siteRechargeRate({ site, slot, ...(timeoutMs ? { timeoutMs } : {}) }))
       }
       if (route === "/api/open-url") {
         const url = resolveKeysPageUrl(input?.site)
@@ -171,6 +175,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
         return json(200, {
           id, changes: plan.changes, references: plan.references, account: plan.account,
           label: plan.label, saveSession: plan.saveSession,
+          ...(typeof plan.autoTopUpRate === "number" && plan.autoTopUpRate > 0 ? { autoTopUpRate: plan.autoTopUpRate } : {}),
           ...(plan.removeAccount ? { removeAccount: true } : {}),
           ...(plan.disableSite ? { disableSite: true } : {}),
         })

@@ -18,6 +18,7 @@
       discard: "放弃",
       cancel: "取消",
       saved: "站点配置已保存。",
+      savedWithTopUpRate: (rate) => `站点配置已保存，已自动设置充值折扣 ${rate}。`,
       deletedSite: "已删除站点。",
       reorderedSite: "已更新站点顺序。",
       saveFailed: "保存失败：",
@@ -123,6 +124,7 @@
       disablingSite: "正在禁用站点…",
       unchanged: "当前供应商已是最新状态，无需修改。",
       applySuccess: "变更已应用，可在 Magpie 供应商页面查看。",
+      applySuccessWithTopUpRate: (rate) => `变更已应用，已自动设置充值折扣 ${rate}。`,
       deleteAccountSuccess: "已删除站点账号。",
       unmatchedTitle: "其他已登录账号",
       unmatchedHint: "未绑定到上方站点列表的账号（或同站超出 1 个的账号），可切换模式、查看余额或添加相同站点承接。",
@@ -137,6 +139,7 @@
       confirmDisableSiteNote: "禁用站点将删除以下关联的供应商卡片，但会保留站点配置与本地登录会话，重新启用后可直接恢复。",
       confirmDeleteHint: "删除卡片会移除该卡片的模型选择与路由设置，历史用量记录会保留。",
       confirmSaveSession: "同时保存本次登录，便于之后同步 Key 或切换模式。",
+      confirmAutoTopUpNote: (rate) => `已自动读取站点充值折扣 ${rate}，应用后将写入该站点供应商配置。`,
       changeCreated: "新增",
       changeUpdated: "更新",
       changeDeleted: "删除",
@@ -160,14 +163,17 @@
       siteNativeTitle: (n) => `供应商配置 · ${n}`,
       scopeGlobal: "全局默认",
       scopeSite: "站点覆盖",
-      globalNativeSub: "生成的供应商的全局默认配置；同步 Key 时将已自定义项同步到已有原生供应商，单个站点可覆盖任意项。",
-      siteNativeSub: "优先于全局配置，未修改的项自动沿用全局配置。点击「站点」标签可恢复单项继承全局。",
+      globalNativeSub: "生成的供应商的全局默认配置；非默认项会标记「已修改」（点击可恢复默认），单个站点可覆盖任意项。",
+      siteNativeSub: "优先于全局配置；「已修改」表示沿用全局的非默认项，「站点」表示与全局不同（点击可恢复继承全局）。",
       nativeSaved: "供应商配置已保存（新建或点击「同步 Key」时生效）。",
       nativeDraftUpdated: "已暂存站点供应商配置，保存该站点后生效。",
       nativeResetGlobal: "恢复默认",
       nativeResetSite: "恢复使用全局配置",
+      modifiedBadge: "已修改",
+      modifiedBadgeTip: "当前项已修改（非默认），点击恢复默认",
+      globalInheritedModifiedTip: "当前项沿用全局配置（非默认），可在全局「供应商配置」中修改或恢复默认",
       siteOverrideBadge: "站点",
-      siteOverrideTip: "当前项已覆盖全局配置，点击恢复继承全局",
+      siteOverrideTip: "当前项与全局配置不同，点击恢复继承全局",
       advToggle: "高级",
       secRouting: "路由",
       secModels: "模型",
@@ -312,6 +318,7 @@
       discard: "Discard",
       cancel: "Cancel",
       saved: "Site saved.",
+      savedWithTopUpRate: (rate) => `Site saved; top-up rate auto-set to ${rate}.`,
       deletedSite: "Site removed.",
       reorderedSite: "Site order updated.",
       saveFailed: "Save failed: ",
@@ -417,6 +424,7 @@
       disablingSite: "Disabling site…",
       unchanged: "Your providers are already up to date.",
       applySuccess: "Changes applied. View results in Providers.",
+      applySuccessWithTopUpRate: (rate) => `Changes applied; top-up rate auto-set to ${rate}.`,
       deleteAccountSuccess: "Account removed.",
       unmatchedTitle: "Other signed-in accounts",
       unmatchedHint: "Accounts not linked to a site row above (or extra accounts on the same URL).",
@@ -431,6 +439,7 @@
       confirmDisableSiteNote: "Disabling this site removes the provider cards below while keeping your site config and local session so you can restore them later.",
       confirmDeleteHint: "Removing a card clears its model picks and routing rules. Usage history is preserved.",
       confirmSaveSession: "This sign-in will be saved for future syncs and mode switches.",
+      confirmAutoTopUpNote: (rate) => `Auto-read site top-up rate ${rate}; it will be saved to this site's provider config.`,
       changeCreated: "Add",
       changeUpdated: "Update",
       changeDeleted: "Delete",
@@ -454,14 +463,17 @@
       siteNativeTitle: (n) => `Provider config · ${n}`,
       scopeGlobal: "Global default",
       scopeSite: "Site override",
-      globalNativeSub: "Default configuration for generated native providers; customized fields also sync to existing native cards on Sync keys. Sites can override any field.",
-      siteNativeSub: "Takes precedence over global defaults; unchanged fields inherit from global. Click a Site badge to reset a single field.",
+      globalNativeSub: "Global defaults for generated native providers; non-default fields show a Modified badge (click to reset). Sites can override any field.",
+      siteNativeSub: "Overrides global defaults; Modified marks inherited non-default global fields, and Site marks fields differing from global (click to inherit).",
       nativeSaved: "Provider config saved (applied on create or Sync keys).",
       nativeDraftUpdated: "Site provider config staged; save this site to persist.",
       nativeResetGlobal: "Restore defaults",
       nativeResetSite: "Use global defaults",
+      modifiedBadge: "Modified",
+      modifiedBadgeTip: "Modified from built-in default — click to restore default",
+      globalInheritedModifiedTip: "Inherited non-default value from global config",
       siteOverrideBadge: "Site",
-      siteOverrideTip: "Overriding global default — click to inherit from global",
+      siteOverrideTip: "Differs from global config — click to inherit from global",
       advToggle: "Advanced",
       secRouting: "Routing",
       secModels: "Models",
@@ -887,6 +899,133 @@
     return out;
   }
 
+  const NATIVE_INT_FIELDS = new Set([
+    "maxConcurrency", "maxAccounts", "maxRPM", "maxSessions",
+    "queueLimit", "queueWait", "firstToken", "rateReadHours",
+  ]);
+  const NATIVE_DEC_FIELDS = { priceRate: 3, topUpRate: 4 };
+  const NATIVE_STRING_LIST_FIELDS = new Set(["replyHeaders", "passHeaders"]);
+
+  function canonicalJson(val) {
+    if (Array.isArray(val)) return `[${val.map(canonicalJson).join(",")}]`;
+    if (isObject(val)) {
+      const entries = Object.keys(val).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`);
+      return `{${entries.join(",")}}`;
+    }
+    return JSON.stringify(val);
+  }
+
+  function normalizeNativeFieldValue(field, value) {
+    if (field === "nameTemplate") {
+      return typeof value === "string" && value.trim() ? value.trim() : DEFAULT_NAME_TEMPLATE;
+    }
+    if (field === "modelSelection") {
+      return typeof value === "string" && value.trim() ? value.trim() : NATIVE_FIELD_DEFAULTS.modelSelection;
+    }
+    if (typeof NATIVE_FIELD_DEFAULTS[field] === "boolean") {
+      return typeof value === "boolean" ? value : NATIVE_FIELD_DEFAULTS[field];
+    }
+    if (NATIVE_INT_FIELDS.has(field)) {
+      if (value === null || value === undefined || value === "") return null;
+      const s = typeof value === "number" ? String(value) : String(value).trim();
+      if (!s) return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n : s;
+    }
+    if (field in NATIVE_DEC_FIELDS) {
+      if (value === null || value === undefined || value === "") return null;
+      const s = typeof value === "number" ? String(value) : String(value).trim();
+      if (!s) return null;
+      const n = Number(s);
+      if (!Number.isFinite(n)) return s;
+      const dec = NATIVE_DEC_FIELDS[field];
+      return Math.abs(n * 10 ** dec - Math.round(n * 10 ** dec)) <= 1e-6 ? Number(n.toFixed(dec)) : n;
+    }
+    if (field === "headers") {
+      const pairs = Array.isArray(value) ? value : (isObject(value) ? Object.entries(value) : []);
+      const out = {};
+      const seen = new Map();
+      for (const pair of pairs) {
+        if (!Array.isArray(pair) || pair.length < 2) continue;
+        const name = String(pair[0] || "").replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 120);
+        const val = String(pair[1] || "").replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 1024);
+        if (!name || !val) continue;
+        const lower = name.toLowerCase();
+        if (seen.has(lower)) delete out[seen.get(lower)];
+        seen.set(lower, name);
+        out[name] = val;
+      }
+      return out;
+    }
+    if (field === "extraBody") {
+      if (value === null || value === undefined || value === "") return null;
+      if (typeof value === "string") {
+        const clean = value.trim();
+        if (!clean) return null;
+        try {
+          const parsed = JSON.parse(clean);
+          if (isObject(parsed)) return Object.keys(parsed).length ? parsed : null;
+          return clean;
+        } catch {
+          return clean;
+        }
+      }
+      if (isObject(value)) return Object.keys(value).length ? value : null;
+      return null;
+    }
+    if (NATIVE_STRING_LIST_FIELDS.has(field)) {
+      const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[,，\n]/) : [];
+      const out = [];
+      const seen = new Set();
+      for (const item of list) {
+        if (typeof item !== "string") continue;
+        const s = item.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 120);
+        if (!s || seen.has(s.toLowerCase())) continue;
+        seen.add(s.toLowerCase());
+        out.push(s);
+      }
+      return out;
+    }
+    return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() : "";
+  }
+
+  function nativeFieldValueEqual(field, a, b) {
+    return canonicalJson(normalizeNativeFieldValue(field, a)) === canonicalJson(normalizeNativeFieldValue(field, b));
+  }
+
+  function nativeFieldBadgeStatus(field, currentValue, { scope = "global", globalConfig = null } = {}) {
+    const defVal = NATIVE_FIELD_DEFAULTS[field];
+    const cleanGlobal = sanitizeNativeConfig(globalConfig);
+    const effectiveGlobal = Object.prototype.hasOwnProperty.call(cleanGlobal, field) ? cleanGlobal[field] : defVal;
+    if (scope === "site") {
+      if (!nativeFieldValueEqual(field, currentValue, effectiveGlobal)) return "site";
+      return nativeFieldValueEqual(field, effectiveGlobal, defVal) ? "" : "modified";
+    }
+    return nativeFieldValueEqual(field, currentValue, defVal) ? "" : "modified";
+  }
+
+  function countNativeFieldStatuses(config, { scope = "global", globalConfig = null, keys = null } = {}) {
+    const clean = sanitizeNativeConfig(config);
+    const cleanGlobal = sanitizeNativeConfig(globalConfig);
+    const targetKeys = keys || Object.keys(NATIVE_FIELD_DEFAULTS);
+    let siteCount = 0;
+    let modifiedCount = 0;
+    for (const field of targetKeys) {
+      let current;
+      if (Object.prototype.hasOwnProperty.call(clean, field)) {
+        current = clean[field];
+      } else if (scope === "site" && Object.prototype.hasOwnProperty.call(cleanGlobal, field)) {
+        current = cleanGlobal[field];
+      } else {
+        current = NATIVE_FIELD_DEFAULTS[field];
+      }
+      const status = nativeFieldBadgeStatus(field, current, { scope, globalConfig: cleanGlobal });
+      if (status === "site") siteCount++;
+      else if (status === "modified") modifiedCount++;
+    }
+    return { siteCount, modifiedCount };
+  }
+
   function countNativeOverrides(cfg) {
     return Object.keys(sanitizeNativeConfig(cfg)).length;
   }
@@ -1092,6 +1231,19 @@
     return head || label;
   }
 
+  function shouldAutoProbeTopUpRate(row) {
+    if (!row || !row.isDraft || row.disabled) return false;
+    const nd = isObject(row.nativeDefaults) ? row.nativeDefaults : {};
+    return !Object.prototype.hasOwnProperty.call(nd, "topUpRate");
+  }
+
+  function applyAutoTopUpRate(nativeDefaults, rate) {
+    const current = sanitizeNativeConfig(nativeDefaults);
+    if (Object.prototype.hasOwnProperty.call(current, "topUpRate")) return current;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0 || rate > 1000) return current;
+    return sanitizeNativeConfig({ ...current, topUpRate: Number(rate.toFixed(4)) });
+  }
+
   function monogramOf(title, host) {
     const clean = String(title || host || "S2").trim();
     const first = [...clean][0] || "S";
@@ -1136,6 +1288,8 @@
     validateBrowserTokenJson,
     siteKeysUrl,
     accountDisplayText,
+    shouldAutoProbeTopUpRate,
+    applyAutoTopUpRate,
     computeProviderIds,
     optionsToRows,
     rowsToOptions,
@@ -1149,6 +1303,9 @@
     sanitizeNativeConfig,
     parseContextsText,
     countNativeOverrides,
+    nativeFieldValueEqual,
+    nativeFieldBadgeStatus,
+    countNativeFieldStatuses,
   };
 
   if (typeof document === "undefined" || !document.getElementById) return;
@@ -1160,6 +1317,7 @@
   let options = {};
   let rows = [];
   let rowErrors = new Map();
+  const pendingAutoTopUpKeys = new Set();
   let activeProviders = new Map();
   let savingKey = "";
   let globalBusy = false;
@@ -1561,7 +1719,7 @@
 
   // ---- Persistence Helpers ----
 
-  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "" } = {}) {
+  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false } = {}) {
     const dict = t();
     const { name, site, id, icon, autoIcon, disabled, sites, ...retained } = options;
     if (isOnServiceOrigin() && serviceKey) {
@@ -1619,9 +1777,11 @@
       }
       return true;
     } catch (err) {
-      const msg = String(err?.message || err || "");
-      if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
-      else setNotice("err", dict.saveFailed + msg);
+      if (!silentError) {
+        const msg = String(err?.message || err || "");
+        if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
+        else setNotice("err", dict.saveFailed + msg);
+      }
       return false;
     } finally {
       savingKey = "";
@@ -1630,6 +1790,7 @@
   }
 
   async function saveSingleRow(row) {
+    if (savingKey || globalBusy) return;
     const dict = t();
     const check = validateRow(row, dict);
     if (!check.ok) {
@@ -1639,12 +1800,45 @@
       return;
     }
     rowErrors.delete(row._key);
+
+    const shouldProbe = shouldAutoProbeTopUpRate(row);
+    let autoTopUpRate = null;
+    let probeReason = "";
+    if (shouldProbe && isOnServiceOrigin() && check.normalized) {
+      savingKey = row._key;
+      render();
+      try {
+        const res = await serviceRequest("site-recharge-rate", {
+          site: check.normalized,
+          slot: "",
+          timeoutMs: 3500,
+        }, { retries: 0 });
+        if (res?.ok && typeof res.topUpRate === "number" && res.topUpRate > 0) {
+          autoTopUpRate = res.topUpRate;
+          row.nativeDefaults = applyAutoTopUpRate(row.nativeDefaults, autoTopUpRate);
+        } else if (typeof res?.reason === "string") {
+          probeReason = res.reason;
+        }
+      } catch {}
+    }
+
     const commitRows = buildCommitRows(rows, row._key);
-    await persistSiteRows(commitRows, { successMessage: dict.saved, savedKey: row._key });
+    const ok = await persistSiteRows(commitRows, {
+      successMessage: autoTopUpRate ? dict.savedWithTopUpRate(autoTopUpRate) : dict.saved,
+      savedKey: row._key,
+    });
+    if (ok && shouldProbe) {
+      if (autoTopUpRate || probeReason === "payment_disabled") {
+        pendingAutoTopUpKeys.delete(row._key);
+      } else {
+        pendingAutoTopUpKeys.add(row._key);
+      }
+    }
   }
 
   function discardSingleRow(row) {
     rowErrors.delete(row._key);
+    pendingAutoTopUpKeys.delete(row._key);
     setNotice("", "");
     if (row.isDraft || !row._saved) {
       rows = rows.filter((r) => r._key !== row._key);
@@ -1820,6 +2014,7 @@
 
   async function confirmDeleteRow(row) {
     rowErrors.delete(row._key);
+    pendingAutoTopUpKeys.delete(row._key);
     setNotice("", "");
     if (row.isDraft) {
       rows = rows.filter((r) => r._key !== row._key);
@@ -1924,7 +2119,7 @@
 
   // ---- Provider Mode Preview & Apply ----
 
-  async function runPreview(payload, { clearSecretsFrom = null } = {}) {
+  async function runPreview(payload, { clearSecretsFrom = null, autoTopUpRowKey = "" } = {}) {
     const dict = t();
     globalBusy = true;
     setNotice("info", payload?.mode === "delete" ? dict.planningDelete : dict.planning);
@@ -1941,6 +2136,7 @@
         return;
       }
       setNotice("", "");
+      if (autoTopUpRowKey) plan._autoTopUpRowKey = autoTopUpRowKey;
       pendingPlan = plan;
       renderConfirmDialog(plan);
       el.dialog.showModal();
@@ -1959,6 +2155,10 @@
     const isDelete = Boolean(pendingPlan.removeAccount);
     const isDisable = Boolean(pendingPlan.disableSite);
     const disableRowKey = pendingPlan._disableRowKey || "";
+    const autoTopUpRowKey = pendingPlan._autoTopUpRowKey || "";
+    const autoTopUpRate = typeof pendingPlan.autoTopUpRate === "number" && pendingPlan.autoTopUpRate > 0
+      ? pendingPlan.autoTopUpRate
+      : null;
     const appliedAccount = pendingPlan.account;
     applyingPlan = true;
     el.confirmApply.disabled = true;
@@ -1992,8 +2192,38 @@
         }, 1500);
       } else {
         balanceMap.delete(appliedAccount);
-        setNotice("ok", dict.applySuccess);
-        await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
+        if (autoTopUpRowKey) pendingAutoTopUpKeys.delete(autoTopUpRowKey);
+        let autoSaved = false;
+        if (autoTopUpRowKey && autoTopUpRate) {
+          const targetRow = rows.find((r) => r._key === autoTopUpRowKey && !r.isDraft && r._saved);
+          if (targetRow && !Object.prototype.hasOwnProperty.call(targetRow.nativeDefaults || {}, "topUpRate")) {
+            const prevDefaults = targetRow.nativeDefaults;
+            const nextDefaults = applyAutoTopUpRate(targetRow._saved.nativeDefaults, autoTopUpRate);
+            targetRow.nativeDefaults = nextDefaults;
+            const commitRows = rows
+              .filter((r) => !r.isDraft && r._saved)
+              .map((r) => ({
+                ...r,
+                id: r._saved.id,
+                name: r._saved.name,
+                site: r._saved.site,
+                icon: r._saved.icon,
+                autoIcon: r._saved.autoIcon,
+                disabled: r._saved.disabled,
+                nativeDefaults: r._key === targetRow._key ? nextDefaults : r._saved.nativeDefaults,
+              }));
+            autoSaved = await persistSiteRows(commitRows, {
+              successMessage: dict.applySuccessWithTopUpRate(autoTopUpRate),
+              savedKey: targetRow._key,
+              silentError: true,
+            });
+            if (!autoSaved) targetRow.nativeDefaults = prevDefaults;
+          }
+        }
+        if (!autoSaved) {
+          setNotice("ok", dict.applySuccess);
+          await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
+        }
         const fresh = accounts.find((a) => a.id === appliedAccount);
         if (fresh) {
           accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false });
@@ -2050,6 +2280,7 @@
             plan.label,
             plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
             plan.saveSession ? dict.confirmSaveSession : "",
+            typeof plan.autoTopUpRate === "number" && plan.autoTopUpRate > 0 ? dict.confirmAutoTopUpNote(plan.autoTopUpRate) : "",
           ].filter(Boolean);
     el.confirmSummary.textContent = summaryParts.join(" ");
 
@@ -2525,6 +2756,12 @@
     });
 
     submitBtn.addEventListener("click", () => {
+      const ownerRow = rows.find((r) => r._key === drawerKey);
+      const wantsAutoTopUp = Boolean(
+        pendingAutoTopUpKeys.has(drawerKey) &&
+        ownerRow &&
+        !Object.prototype.hasOwnProperty.call(ownerRow.nativeDefaults || {}, "topUpRate")
+      );
       const payload = {
         account: "",
         slot: slotId,
@@ -2532,6 +2769,7 @@
         method: draft.method,
         mode: draft.mode,
         prune: false,
+        ...(wantsAutoTopUp ? { autoReadTopUpRate: true } : {}),
       };
       if (draft.method === "token") {
         if (!validateBrowserTokenJson(draft.token)) {
@@ -2543,7 +2781,7 @@
         payload.email = draft.email;
         payload.password = draft.password;
       }
-      runPreview(payload, { clearSecretsFrom: draft });
+      runPreview(payload, { clearSecretsFrom: draft, ...(wantsAutoTopUp ? { autoTopUpRowKey: drawerKey } : {}) });
     });
 
     updateReady();
@@ -2594,6 +2832,9 @@
     const dict = t();
     const cleaned = sanitizeNativeConfig(nextDefaults);
     row.nativeDefaults = cleaned;
+    if (Object.prototype.hasOwnProperty.call(cleaned, "topUpRate")) {
+      pendingAutoTopUpKeys.delete(row._key);
+    }
     if (row.isDraft || !row._saved) {
       setNotice("info", dict.nativeDraftUpdated);
       render();
@@ -2658,7 +2899,12 @@
     const base = nativeBaseFor(scope);
     const eff = (f) => (Object.prototype.hasOwnProperty.call(initial, f) ? initial[f] : base[f]);
     const effProxy = eff("proxy") || "";
-    const advOpen = Object.keys(initial).some((k) => NATIVE_ADVANCED_KEYS.has(k));
+    const advStats = countNativeFieldStatuses(initial, {
+      scope,
+      globalConfig: options.nativeDefaults,
+      keys: NATIVE_ADVANCED_KEYS,
+    });
+    const advOpen = scope === "site" ? advStats.siteCount > 0 : advStats.modifiedCount > 0;
     nativeModal = {
       scope,
       rowKey: row ? row._key : "",
@@ -2739,31 +2985,38 @@
       renderNativeModal();
     };
 
+    const currentFieldValue = (field) => {
+      if (field === "headers") return state.headerRows;
+      if (field === "proxy") {
+        return state.rawText.proxyKind === "custom" ? state.rawText.proxyUrl : state.rawText.proxyKind;
+      }
+      if (field in state.rawText) return state.rawText[field];
+      return hasOverride(field) ? state.draft[field] : base[field];
+    };
+
+    const rowEntries = [];
+    const makeStaticBadge = (kind, text, tip = "") => {
+      const span = document.createElement("span");
+      span.className = `ed-badge is-static is-${kind}`;
+      span.textContent = text;
+      if (tip) span.title = tip;
+      return span;
+    };
+
     el.nativeDialogTitle.textContent = isSite ? dict.siteNativeTitle(state.title) : dict.globalNativeTitle;
     el.nativeDialogScope.textContent = isSite ? dict.scopeSite : dict.scopeGlobal;
     el.nativeDialogSubtitle.textContent = isSite ? dict.siteNativeSub : dict.globalNativeSub;
     el.nativeDialogReset.textContent = isSite ? dict.nativeResetSite : dict.nativeResetGlobal;
-    el.nativeDialogReset.disabled = state.touched.size === 0;
     el.nativeDialogCancel.textContent = dict.cancel;
     el.nativeDialogSave.textContent = dict.save;
 
     const addRow = (grid, { label, fields = [], control, hint = "", top = false }) => {
       const lbl = document.createElement("label");
       lbl.className = "ed-label" + (top ? " is-top" : "");
-      if (isSite && fields.some(hasOverride)) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "ed-override-chip";
-        chip.textContent = dict.siteOverrideBadge;
-        chip.title = dict.siteOverrideTip;
-        chip.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          fields.forEach(resetSingleField);
-        });
-        lbl.append(chip);
-      }
-      lbl.append(document.createTextNode(label));
+      const badgeSlot = document.createElement("span");
+      badgeSlot.className = "ed-badge-slot";
+      lbl.append(badgeSlot, document.createTextNode(label));
+      rowEntries.push({ lbl, badgeSlot, fields });
       const ctl = document.createElement("div");
       ctl.className = "ed-ctl";
       if (Array.isArray(control)) ctl.append(...control);
@@ -2847,6 +3100,7 @@
         state.rawText.nameTemplate = v;
         state.touched.add("nameTemplate");
         drawTplPreview();
+        syncBadges();
       },
     });
     const varsWrap = document.createElement("div");
@@ -2879,6 +3133,7 @@
         tplInput.focus();
         try { tplInput.setSelectionRange(caret, caret); } catch {}
         drawTplPreview();
+        syncBadges();
       });
       varsWrap.append(chip);
     }
@@ -2935,8 +3190,7 @@
       if (nativeModal) nativeModal.advOpen = advDetails.open;
     });
     const advSummary = document.createElement("summary");
-    const advCustomCount = [...state.touched].filter((k) => NATIVE_ADVANCED_KEYS.has(k)).length;
-    advSummary.textContent = advCustomCount ? `${dict.advToggle}（${advCustomCount}）` : dict.advToggle;
+    advSummary.textContent = dict.advToggle;
     advDetails.append(advSummary);
 
     const advGrid = document.createElement("div");
@@ -3023,7 +3277,7 @@
       control: makeInput({
         value: state.rawText.contexts,
         placeholder: dict.edContextsPh,
-        onInput: (v) => { state.rawText.contexts = v; state.touched.add("contexts"); },
+        onInput: (v) => { state.rawText.contexts = v; state.touched.add("contexts"); syncBadges(); },
       }),
       hint: dict.edContextsHint,
       top: true,
@@ -3064,7 +3318,7 @@
           type: "number",
           cls: "ed-num",
           inputMode: "numeric",
-          onInput: (v) => { state.rawText[field] = v; state.touched.add(field); },
+          onInput: (v) => { state.rawText[field] = v; state.touched.add(field); syncBadges(); },
         }),
         top: true,
       });
@@ -3077,7 +3331,7 @@
         placeholder: dict.edPriceRatePh,
         cls: "ed-num",
         inputMode: "decimal",
-        onInput: (v) => { state.rawText.priceRate = v; state.touched.add("priceRate"); },
+        onInput: (v) => { state.rawText.priceRate = v; state.touched.add("priceRate"); syncBadges(); },
       }),
       hint: dict.edPriceRateHint,
       top: true,
@@ -3094,6 +3348,7 @@
         state.topUpNote = null;
         const nowOn = Number(v.trim()) > 0;
         if (prevOn !== nowOn) renderNativeModal();
+        else syncBadges();
       },
     });
     const rowIdx = isSite ? rows.findIndex((r) => r._key === state.rowKey) : -1;
@@ -3171,7 +3426,7 @@
           type: "number",
           cls: "ed-num",
           inputMode: "numeric",
-          onInput: (v) => { state.rawText.rateReadHours = v; state.touched.add("rateReadHours"); },
+          onInput: (v) => { state.rawText.rateReadHours = v; state.touched.add("rateReadHours"); syncBadges(); },
         }),
         top: true,
       });
@@ -3201,7 +3456,7 @@
       makeInput({
         value: state.rawText.balancePath,
         placeholder: dict.edBalancePathPh,
-        onInput: (v) => { state.rawText.balancePath = v; state.touched.add("balancePath"); },
+        onInput: (v) => { state.rawText.balancePath = v; state.touched.add("balancePath"); syncBadges(); },
       }),
     );
     const noProbeTick = makeTick(dict.edNoBalanceProbe, !!valOf("noBalanceProbe"), (checked) => setField("noBalanceProbe", checked, true));
@@ -3222,12 +3477,12 @@
       const kInp = makeInput({
         value: pair[0],
         placeholder: "Header-Name",
-        onInput: (v) => { pair[0] = v; state.touched.add("headers"); },
+        onInput: (v) => { pair[0] = v; state.touched.add("headers"); syncBadges(); },
       });
       const vInp = makeInput({
         value: pair[1],
         placeholder: "value",
-        onInput: (v) => { pair[1] = v; state.touched.add("headers"); },
+        onInput: (v) => { pair[1] = v; state.touched.add("headers"); syncBadges(); },
       });
       const rmBtn = document.createElement("button");
       rmBtn.type = "button";
@@ -3267,6 +3522,7 @@
     extraBodyTa.addEventListener("input", () => {
       state.rawText.extraBody = extraBodyTa.value;
       state.touched.add("extraBody");
+      syncBadges();
     });
     addRow(advGrid, {
       label: dict.edExtraBody,
@@ -3281,7 +3537,7 @@
       control: makeInput({
         value: state.rawText.replyHeaders,
         placeholder: dict.edReplyHeadersPh,
-        onInput: (v) => { state.rawText.replyHeaders = v; state.touched.add("replyHeaders"); },
+        onInput: (v) => { state.rawText.replyHeaders = v; state.touched.add("replyHeaders"); syncBadges(); },
       }),
       top: true,
     });
@@ -3291,7 +3547,7 @@
       control: makeInput({
         value: state.rawText.passHeaders,
         placeholder: dict.edPassHeadersPh,
-        onInput: (v) => { state.rawText.passHeaders = v; state.touched.add("passHeaders"); },
+        onInput: (v) => { state.rawText.passHeaders = v; state.touched.add("passHeaders"); syncBadges(); },
       }),
       top: true,
     });
@@ -3316,7 +3572,7 @@
           value: state.rawText.proxyUrl,
           placeholder: dict.edProxyPh,
           type: "url",
-          onInput: (v) => { state.rawText.proxyUrl = v; state.touched.add("proxy"); },
+          onInput: (v) => { state.rawText.proxyUrl = v; state.touched.add("proxy"); syncBadges(); },
         }),
       );
     }
@@ -3371,11 +3627,80 @@
       control: makeInput({
         value: state.rawText.catalog,
         placeholder: dict.edCatalogPh,
-        onInput: (v) => { state.rawText.catalog = v; state.touched.add("catalog"); },
+        onInput: (v) => { state.rawText.catalog = v; state.touched.add("catalog"); syncBadges(); },
       }),
       top: true,
     });
 
+    function syncBadges() {
+      for (const entry of rowEntries) {
+        const statuses = entry.fields.map((f) => nativeFieldBadgeStatus(f, currentFieldValue(f), {
+          scope: state.scope,
+          globalConfig: options.nativeDefaults,
+        }));
+        const status = statuses.includes("site") ? "site" : statuses.includes("modified") ? "modified" : "";
+        entry.lbl.classList.toggle("has-badge", Boolean(status));
+        entry.badgeSlot.replaceChildren();
+        if (status === "site") {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "ed-badge ed-override-chip is-site";
+          chip.textContent = dict.siteOverrideBadge;
+          chip.title = dict.siteOverrideTip;
+          chip.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            entry.fields.forEach(resetSingleField);
+          });
+          entry.badgeSlot.append(chip);
+        } else if (status === "modified") {
+          if (isSite) {
+            entry.badgeSlot.append(makeStaticBadge("modified", dict.modifiedBadge, dict.globalInheritedModifiedTip));
+          } else {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "ed-badge is-modified";
+            chip.textContent = dict.modifiedBadge;
+            chip.title = dict.modifiedBadgeTip;
+            chip.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              entry.fields.forEach(resetSingleField);
+            });
+            entry.badgeSlot.append(chip);
+          }
+        }
+      }
+
+      let advSiteCount = 0;
+      let advModifiedCount = 0;
+      let totalSiteCount = 0;
+      let totalModifiedCount = 0;
+      for (const field of Object.keys(NATIVE_FIELD_DEFAULTS)) {
+        const status = nativeFieldBadgeStatus(field, currentFieldValue(field), {
+          scope: state.scope,
+          globalConfig: options.nativeDefaults,
+        });
+        if (status === "site") {
+          totalSiteCount++;
+          if (NATIVE_ADVANCED_KEYS.has(field)) advSiteCount++;
+        } else if (status === "modified") {
+          totalModifiedCount++;
+          if (NATIVE_ADVANCED_KEYS.has(field)) advModifiedCount++;
+        }
+      }
+
+      advSummary.replaceChildren(document.createTextNode(dict.advToggle));
+      if (advSiteCount > 0) {
+        advSummary.append(makeStaticBadge("site", `${dict.siteOverrideBadge} ${advSiteCount}`));
+      }
+      if (advModifiedCount > 0) {
+        advSummary.append(makeStaticBadge("modified", `${dict.modifiedBadge} ${advModifiedCount}`));
+      }
+      el.nativeDialogReset.disabled = state.touched.size === 0 && (isSite ? totalSiteCount === 0 : totalModifiedCount === 0);
+    }
+
+    syncBadges();
     advDetails.append(advGrid);
     rootGrid.append(advDetails);
     el.nativeDialogBody.replaceChildren(rootGrid);
@@ -3522,7 +3847,7 @@
     document.title = dict.title;
     el.title.textContent = dict.title;
     el.subtitle.textContent = dict.subtitle;
-    const globalCount = countNativeOverrides(options.nativeDefaults);
+    const globalModifiedCount = countNativeFieldStatuses(options.nativeDefaults, { scope: "global" }).modifiedCount;
     if (el.btnRefreshBalance) {
       const hasBalanceTargets = activeBalanceAccountIds().length > 0;
       el.btnRefreshBalance.hidden = !(serviceState === "ready" && hasBalanceTargets);
@@ -3531,7 +3856,13 @@
       el.btnRefreshBalance.title = dict.refreshBalanceTip;
       el.btnRefreshBalance.disabled = busy || balancesRefreshingAll || balanceLoadingIds.size > 0;
     }
-    el.btnGlobalNative.textContent = globalCount ? `${dict.globalNativeBtn} · ${globalCount}` : dict.globalNativeBtn;
+    el.btnGlobalNative.replaceChildren(document.createTextNode(dict.globalNativeBtn));
+    if (globalModifiedCount > 0) {
+      const badge = document.createElement("span");
+      badge.className = "cfg-badge is-modified";
+      badge.textContent = `${dict.modifiedBadge} ${globalModifiedCount}`;
+      el.btnGlobalNative.append(badge);
+    }
     el.btnGlobalNative.dataset.tip = dict.nativeConfigTip;
     el.btnGlobalNative.title = dict.nativeConfigTip;
     el.btnGlobalNative.disabled = busy;
@@ -3798,11 +4129,20 @@
       right.append(saveGroup);
 
       if (row.open) {
-        const siteOverrideCount = countNativeOverrides(row.nativeDefaults);
+        const siteDiffCount = countNativeFieldStatuses(row.nativeDefaults, {
+          scope: "site",
+          globalConfig: options.nativeDefaults,
+        }).siteCount;
         const btnSiteNative = document.createElement("button");
         btnSiteNative.type = "button";
-        btnSiteNative.className = "btn btn-sm " + (siteOverrideCount ? "btn-subtle" : "btn-ghost");
-        btnSiteNative.textContent = siteOverrideCount ? `${dict.siteNativeBtn} · ${siteOverrideCount}` : dict.siteNativeBtn;
+        btnSiteNative.className = "btn btn-sm " + (siteDiffCount ? "btn-subtle" : "btn-ghost");
+        btnSiteNative.replaceChildren(document.createTextNode(dict.siteNativeBtn));
+        if (siteDiffCount > 0) {
+          const badge = document.createElement("span");
+          badge.className = "cfg-badge is-site";
+          badge.textContent = `${dict.siteOverrideBadge} ${siteDiffCount}`;
+          btnSiteNative.append(badge);
+        }
         btnSiteNative.dataset.tip = dict.nativeConfigTip;
         btnSiteNative.title = dict.nativeConfigTip;
         btnSiteNative.disabled = busy;
