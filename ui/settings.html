@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sub2API Sites</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="head">
+      <div class="head-text">
+        <h1 id="page-title">Sub2API 站点设置</h1>
+        <p id="page-subtitle">将多个 Sub2API 中转站配置为独立供应商，各自拥有名称、图标、模型列表与路由。</p>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="btn" id="btn-add">+ 添加站点</button>
+        <button type="button" class="btn btn-primary" id="btn-save" disabled>保存配置</button>
+      </div>
+    </header>
+
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
+    <section id="sites-list" class="sites-list" aria-label="Sub2API sites"></section>
+
+    <footer class="foot">
+      <div class="foot-left">
+        <span id="count-info" class="field-hint"></span>
+        <span id="dirty-pill" class="dirty-pill">有未保存的修改</span>
+      </div>
+      <div class="foot-right">
+        <button type="button" class="btn btn-ghost" id="btn-json">查看 JSON</button>
+        <button type="button" class="btn btn-ghost btn-danger" id="btn-reset">恢复默认</button>
+      </div>
+    </footer>
+
+    <section id="json-box" class="json-box" hidden>
+      <pre id="json-preview"></pre>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

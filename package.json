@@ -5,7 +5,7 @@
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
-  "files": ["index.mjs", "internal.mjs", "models.mjs", "icon.mjs", "README.md", "LICENSE"],
+  "files": ["index.mjs", "internal.mjs", "models.mjs", "icon.mjs", "ui", "README.md", "LICENSE"],
   "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "provider", "sub2api", "checkin"],
   "magpie": {
     "name": "Sub2API",
@@ -13,6 +13,41 @@
       "zh": "自定义 Sub2API 站点，支持账号密码或浏览器令牌接入模型、余额和每日签到。",
       "en": "Sub2API model provider with account or browser-token login, balance and Pro daily check-in."
     },
+    "page": {
+      "title": "Sub2API Sites",
+      "titles": {
+        "zh": "Sub2API 站点",
+        "zh-TW": "Sub2API 站點",
+        "en": "Sub2API Sites"
+      },
+      "file": "ui/settings.html",
+      "icon": "ui/icon.svg"
+    },
+    "panels": [
+      {
+        "slot": "settings",
+        "title": "Sub2API Sites",
+        "titles": {
+          "zh": "Sub2API 站点设置",
+          "zh-TW": "Sub2API 站點設定",
+          "en": "Sub2API Sites"
+        },
+        "file": "ui/settings.html"
+      }
+    ],
+    "actions": [
+      {
+        "id": "manage-sites",
+        "menu": "provider",
+        "title": "Manage Sub2API Sites",
+        "titles": {
+          "zh": "管理 Sub2API 站点",
+          "zh-TW": "管理 Sub2API 站點",
+          "en": "Manage Sub2API Sites"
+        }
+      }
+    ],
+    "permissions": ["providers:list"],
     "options": {
       "sites": [
         {
