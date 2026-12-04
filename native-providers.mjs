@@ -188,6 +188,24 @@ function keyLabel(prior, source) {
   return autoKeyLabel(source)
 }
 
+/** Return the list of endpoint protocols a key serves (supports multi-protocol keys like antigravity). */
+function keyProtocols(key) {
+  if (Array.isArray(key?.protocols) && key.protocols.length) {
+    const valid = [...new Set(key.protocols.filter((proto) => Object.prototype.hasOwnProperty.call(ENDPOINTS, proto)))]
+    if (valid.length) return valid
+  }
+  if (typeof key?.protocol === "string" && Object.prototype.hasOwnProperty.call(ENDPOINTS, key.protocol)) {
+    return [key.protocol]
+  }
+  return ["chat"]
+}
+
+/** Return a single protocol tag when the key is bound to one endpoint, or "" when it serves multiple endpoints. */
+function singleKeyProtocol(key) {
+  const protos = keyProtocols(key)
+  return protos.length === 1 ? protos[0] : ""
+}
+
 /** Replace the synchronized keys while keeping a surviving primary and its native settings. */
 function replaceKeys(provider, keys) {
   const previous = (provider.keys ?? []).filter((key) => key?.key)
@@ -207,7 +225,8 @@ function replaceKeys(provider, keys) {
     const source = bySecret.get(secret)
     const prior = saved.get(secret)
     const entry = { ...prior, key: secret, name: keyLabel(prior, source) }
-    if (tagged) entry.protocol = source.protocol
+    const proto = tagged ? singleKeyProtocol(source) : ""
+    if (proto) entry.protocol = proto
     else delete entry.protocol
     return entry
   })
@@ -218,7 +237,8 @@ function replaceKeys(provider, keys) {
     const source = bySecret.get(active)
     const prior = saved.get(active)
     provider.keyName = keyLabel(prior, source)
-    if (tagged) provider.keyProtocol = source.protocol
+    const proto = tagged ? singleKeyProtocol(source) : ""
+    if (proto) provider.keyProtocol = proto
     if (prior?.weight) provider.keyWeight = prior.weight
     if (prior?.plan) provider.keyPlan = prior.plan
   }
@@ -425,7 +445,7 @@ export function planNativeProviders({
 
     let provider = record?.provider || null
     const isNew = !provider
-    const { protocol } = target.keys[0]
+    const baseAPI = keyProtocols(target.keys[0])[0]
 
     if (isNew) {
       const id = pickAvailableId(target.preferredId, data.providers, removedProviders)
@@ -433,12 +453,14 @@ export function planNativeProviders({
       const duplicateName = data.providers.some((item) => item && !removedProviders.has(item) && item.name === title)
       provider = {
         id, name: duplicateName ? `${title} · ${identity}`.slice(0, 160) : title,
-        website: site, baseAPI: protocol, balanceURL: `${site}/v1/usage`,
+        website: site, baseAPI, balanceURL: `${site}/v1/usage`,
         // Magpie only infers the balance field for an unprefixed Sub2API URL.
         ...(new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
       }
       if (picture) provider.icon = `file:${picture.name}`
-      for (const key of target.keys) provider[key.protocol] ||= site + ENDPOINTS[key.protocol]
+      for (const key of target.keys) {
+        for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
+      }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: true, fetchedModels: target.fetchedModels, site,
@@ -461,7 +483,9 @@ export function planNativeProviders({
           }
         }
       }
-      for (const key of target.keys) provider[key.protocol] ||= site + ENDPOINTS[key.protocol]
+      for (const key of target.keys) {
+        for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
+      }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: false, fetchedModels: target.fetchedModels, site,

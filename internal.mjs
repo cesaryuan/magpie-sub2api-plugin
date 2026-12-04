@@ -28,6 +28,10 @@ export function apiBase(site) {
   return `${normalizeSite(site)}/v1`;
 }
 
+export function geminiBase(site) {
+  return `${normalizeSite(site)}/v1beta`;
+}
+
 export function normalizeSite(value) {
   if (typeof value !== 'string') badSite();
   const raw = value.trim();

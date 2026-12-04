@@ -189,11 +189,15 @@ function buildCatalog(sources, options = {}) {
   const namespaced = options.namespace !== false
   const groups = new Map()
   for (const source of Array.isArray(sources) ? sources : []) {
-    if (!source || !Array.isArray(source.items) || typeof source.npm !== "string") continue
+    if (!source || !Array.isArray(source.items)) continue
+    const hasResolver = typeof source.resolveNpm === "function"
+    if (!hasResolver && typeof source.npm !== "string") continue
     const token = groupToken(source)
     for (const raw of source.items) {
       const item = itemValue(raw)
       if (!item) continue
+      const resolvedNpm = hasResolver ? source.resolveNpm(item) : source.npm
+      if (typeof resolvedNpm !== "string" || !resolvedNpm) continue
       if (!groups.has(item.id)) groups.set(item.id, new Map())
       const byGroup = groups.get(item.id)
       const sourceRate = parseRateMultiplier(source.rateMultiplier, source.rate_multiplier)
@@ -202,7 +206,7 @@ function buildCatalog(sources, options = {}) {
           groupId: source.groupId,
           groupName: labelText(source.groupName),
           ...(sourceRate !== undefined ? { rateMultiplier: sourceRate } : {}),
-          npm: source.npm,
+          npm: resolvedNpm,
           item: null,
           keyIds: new Set(),
         })
@@ -266,8 +270,11 @@ function buildCatalog(sources, options = {}) {
       if (entries.length > 1 && namespaced) {
         model.former = [`${upstreamId}${LEGACY_MARKER}${apiToken}`]
       }
-      if (typeof options.apiUrl === "string" && options.apiUrl) {
-        model.api = { id: apiId, url: options.apiUrl, npm: modelNpm }
+      const modelApiUrl = typeof options.apiUrlForNpm === "function"
+        ? options.apiUrlForNpm(modelNpm)
+        : options.apiUrl
+      if (typeof modelApiUrl === "string" && modelApiUrl) {
+        model.api = { id: apiId, url: modelApiUrl, npm: modelNpm }
       }
       Object.defineProperty(models, exposedId, { value: model, enumerable: true, configurable: true, writable: true })
       const route = {

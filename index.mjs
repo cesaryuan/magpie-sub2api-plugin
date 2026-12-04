@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import {
-  ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey,
+  ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey, geminiBase,
   isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
   readAvailableGroups, readKeyList, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
@@ -38,9 +38,11 @@ const PROTOCOL_OPTIONS = [
   { label: "自动（按站点分组）", value: "auto" },
   { label: "OpenAI Responses", value: "responses" },
   { label: "Anthropic Messages", value: "messages" },
+  { label: "Gemini 原生", value: "gemini" },
   { label: "OpenAI Chat Completions", value: "chat" },
 ]
-const PROTOCOLS = new Set(["auto", "responses", "messages", "chat"])
+const PROTOCOLS = new Set(["auto", "responses", "messages", "gemini", "chat"])
+const GEMINI_ACTION_PATH = /^(.*\/v1(?:beta)?)\/models\/(.+):(streamGenerateContent|generateContent|countTokens)\/?$/i
 const ROUTE_CACHE_LIMIT = 32
 const routeCache = new Map()
 const NATIVE_SYNC_PORT = 38974
@@ -56,33 +58,70 @@ function operationChoice(value) {
   return OPERATIONS.has(value) ? value : "use"
 }
 
-function autoNpm(platform) {
+function isHybridPlatform(platform) {
+  return String(platform ?? "").toLowerCase().includes("antigravity")
+}
+
+function bareModelName(modelId) {
+  const lower = String(modelId ?? "").trim().toLowerCase()
+  const slash = lower.lastIndexOf("/")
+  return slash >= 0 ? lower.slice(slash + 1) : lower
+}
+
+function autoNpm(platform, modelId) {
   const name = String(platform ?? "").toLowerCase()
   if (name.includes("anthropic") || name.includes("claude")) return "@ai-sdk/anthropic"
   if (name.includes("openai") || name.includes("grok")) return "@ai-sdk/openai"
+  if (name.includes("gemini") || name.includes("google")) return "@ai-sdk/google"
+  if (isHybridPlatform(name)) {
+    const bare = bareModelName(modelId)
+    if (bare.startsWith("claude")) return "@ai-sdk/anthropic"
+    if (bare.startsWith("gemini")) return "@ai-sdk/google"
+  }
   return "@ai-sdk/openai-compatible"
 }
 
-function protocolNpm(choice, platform) {
+function protocolNpm(choice, platform, modelId) {
   if (choice === "messages") return "@ai-sdk/anthropic"
   if (choice === "responses") return "@ai-sdk/openai"
+  if (choice === "gemini") return "@ai-sdk/google"
   if (choice === "chat") return "@ai-sdk/openai-compatible"
-  return autoNpm(platform)
+  return autoNpm(platform, modelId)
+}
+
+function apiUrlForProtocol(site, npm) {
+  return npm === "@ai-sdk/google" ? geminiBase(site) : apiBase(site)
+}
+
+function keyMatchesProtocol(choice, key, npm, rawModelId) {
+  if (!npm) return true
+  if (choice !== "auto") return protocolNpm(choice, key.platform) === npm
+  if (isHybridPlatform(key.platform)) {
+    if (nonEmpty(rawModelId)) return protocolNpm("auto", key.platform, rawModelId) === npm
+    return npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google" || npm === "@ai-sdk/openai-compatible"
+  }
+  return protocolNpm("auto", key.platform) === npm
 }
 
 function protocolForAuth(auth) {
   return protocolNpm(protocolChoice(meta(auth, "protocol")), meta(auth, "apiPlatform"))
 }
 
-/** Map a site's key to a native Magpie protocol, honoring the sign-in override. */
-function nativeProtocol(auth, key) {
+/** Map a site's key to its native Magpie protocol list, honoring the sign-in override. */
+function nativeProtocols(auth, key) {
   const choice = protocolChoice(meta(auth, "protocol"))
-  if (choice === "auto" && /gemini|google/i.test(key.platform ?? "")) return "gemini"
+  if (choice === "auto" && isHybridPlatform(key.platform)) return ["anthropic", "gemini"]
   switch (protocolNpm(choice, key.platform)) {
-    case "@ai-sdk/anthropic": return "anthropic"
-    case "@ai-sdk/openai": return "responses"
-    default: return "chat"
+    case "@ai-sdk/anthropic": return ["anthropic"]
+    case "@ai-sdk/openai": return ["responses"]
+    case "@ai-sdk/google": return ["gemini"]
+    default: return ["chat"]
   }
+}
+
+/** Map a site's key to a primary native Magpie protocol, honoring the sign-in override. */
+function nativeProtocol(auth, key) {
+  return nativeProtocols(auth, key)[0]
 }
 
 function safeMessage(error) {
@@ -101,12 +140,50 @@ function badTarget(code = "sub2api_model_host_rejected", message = "模型请求
   return errorBody(403, code, message)
 }
 
+function parseGeminiUrl(raw) {
+  const text = raw instanceof Request ? raw.url : String(raw)
+  if (text.includes("#") || text.includes("\\") || /%2e/i.test(text) || /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(text)) {
+    return null
+  }
+  let url
+  try {
+    url = new URL(text)
+  } catch { return null }
+  const match = GEMINI_ACTION_PATH.exec(url.pathname)
+  if (!match) return null
+  const decoded = []
+  for (const segment of match[2].split("/")) {
+    if (!segment) return null
+    let value
+    try { value = decodeURIComponent(segment) } catch { return null }
+    if (!value || value === "." || value === ".." || value.includes("/") || value.includes("\\")) return null
+    decoded.push(value)
+  }
+  return {
+    prefix: match[1],
+    modelId: decoded.join("/"),
+    action: match[3],
+  }
+}
+
+function encodeGeminiModelPath(model) {
+  const cleaned = String(model ?? "").replace(/^models\//, "")
+  if (!cleaned) return null
+  const encoded = []
+  for (const segment of cleaned.split("/")) {
+    if (!segment || segment === "." || segment === ".." || segment.includes("\\")) return null
+    encoded.push(encodeURIComponent(segment))
+  }
+  return encoded.join("/")
+}
+
 function protocolFromUrl(raw) {
   try {
     const path = new URL(raw instanceof Request ? raw.url : String(raw)).pathname.toLowerCase()
     if (/\/messages\/?$/.test(path)) return "@ai-sdk/anthropic"
     if (/\/responses\/?$/.test(path)) return "@ai-sdk/openai"
     if (/\/chat\/completions\/?$/.test(path)) return "@ai-sdk/openai-compatible"
+    if (GEMINI_ACTION_PATH.test(path)) return "@ai-sdk/google"
   } catch {}
   return undefined
 }
@@ -435,17 +512,19 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
   const images = opts?.images === true
   const keys = savedApiKeys(auth)
   if (!keys.length) return { error: errorBody(401, "sub2api_model_key_missing", "Sub2API 模型 Key 缺失，请重新登录") }
+  const choice = protocolChoice(meta(auth, "protocol"))
   const routes = authRoutes(auth)
   const route = apiId && own(routes, apiId) && isObject(routes[apiId]) ? routes[apiId] : null
   const parsed = parseNamespacedApiId(apiId)
-  const imageModel = images || route?.imageOnly === true || isImageOnlyModel(parsed ? parsed.raw : apiId)
+  const rawModel = parsed ? parsed.raw : route && typeof route.id === "string" ? route.id : apiId
+  const imageModel = images || route?.imageOnly === true || isImageOnlyModel(rawModel)
   const relaxForImage = images || (imageModel && (!npm || npm === "@ai-sdk/openai-compatible"))
   if (route) {
     if (!images && npm && route.npm && route.npm !== npm) {
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
     const candidates = resolveRouteKeys(auth, route.keys)
-      .filter((key) => relaxForImage || !npm || protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+      .filter((key) => relaxForImage || keyMatchesProtocol(choice, key, npm, rawModel))
     if (candidates.length) return { key: candidates[0], apiId, raw: typeof route.id === "string" ? route.id : apiId }
   }
   if (parsed) {
@@ -458,19 +537,19 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
         if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
       }
       const matching = !relaxForImage && npm
-        ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+        ? candidates.filter((key) => keyMatchesProtocol(choice, key, npm, parsed.raw))
         : candidates
       if (matching.length) return { key: matching[0], apiId, raw: parsed.raw }
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
   }
   if (!relaxForImage && npm) {
-    const candidates = keys.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+    const candidates = keys.filter((key) => keyMatchesProtocol(choice, key, npm, rawModel))
     if (candidates.length) return { key: candidates[0], apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
     return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
   }
   if (relaxForImage) {
-    const preferred = keys.find((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) !== "@ai-sdk/anthropic")
+    const preferred = keys.find((key) => protocolNpm(choice, key.platform) !== "@ai-sdk/anthropic")
     if (preferred) return { key: preferred, apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
   }
   return { key: keys[0], apiId, raw: apiId }
@@ -633,20 +712,53 @@ async function rewriteModelBody(request, apiId, rawId) {
   return new Request(request, { body: JSON.stringify(parsed), headers })
 }
 
-function modelRequest(input, init = {}, site, key) {
+async function rewriteGeminiRequest(request, site, rawId) {
+  const parsed = parseGeminiUrl(request.url)
+  if (!parsed) return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
+  const encodedModel = encodeGeminiModelPath(rawId || parsed.modelId)
+  if (!encodedModel) return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
+  let currentUrl, betaBase
+  try {
+    currentUrl = new URL(request.url)
+    betaBase = new URL(geminiBase(site))
+  } catch {
+    return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
+  }
+  const targetUrl = new URL(betaBase.href)
+  targetUrl.pathname = `${betaBase.pathname}/models/${encodedModel}:${parsed.action}`
+  targetUrl.search = currentUrl.search
+  if (targetUrl.href === request.url) return request
+  const headers = new Headers(request.headers)
+  headers.delete("content-length")
+  const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body !== null
+  const body = hasBody ? await request.clone().arrayBuffer() : undefined
+  return new Request(targetUrl, {
+    method: request.method,
+    headers,
+    body,
+    signal: request.signal,
+    redirect: "error",
+  })
+}
+
+function modelRequest(input, init = {}, site, key, opts = {}) {
   const raw = input instanceof Request ? input.url : String(input)
   if (raw.includes("#") || raw.includes("\\") || /%2e/i.test(raw) || /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(raw)) {
     return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
   }
-  let url, base
+  let url, base, betaBase
   try {
     url = new URL(raw)
     base = new URL(apiBase(site))
+    betaBase = new URL(geminiBase(site))
   } catch {
     return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
   }
   if (url.username || url.password || url.hash) return { error: errorBody(400, "sub2api_model_url_invalid", "模型请求地址无效") }
-  if (url.origin !== base.origin || !(url.pathname === base.pathname || url.pathname.startsWith(base.pathname + "/"))) {
+  const inV1 = url.origin === base.origin && (url.pathname === base.pathname || url.pathname.startsWith(base.pathname + "/"))
+  const inV1Beta = url.origin === betaBase.origin && (url.pathname === betaBase.pathname || url.pathname.startsWith(betaBase.pathname + "/"))
+  const allowBeta = opts?.gemini === true || url.pathname === betaBase.pathname + "/models" || GEMINI_ACTION_PATH.test(url.pathname)
+  if (!inV1 && !(inV1Beta && allowBeta)) {
     return { error: badTarget() }
   }
   let request
@@ -655,8 +767,9 @@ function modelRequest(input, init = {}, site, key) {
       ? (Object.keys(init).length ? new Request(input, init) : new Request(input))
       : new Request(url, init)
     const headers = new Headers(request.headers)
-    for (const name of ["cookie", "x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]) headers.delete(name)
-    headers.set("authorization", `Bearer ${key}`)
+    for (const name of ["cookie", "authorization", "x-api-key", "x-goog-api-key", "api-key", "proxy-authorization"]) headers.delete(name)
+    if (opts?.gemini === true) headers.set("x-goog-api-key", key)
+    else headers.set("authorization", `Bearer ${key}`)
     request = new Request(request, { headers, redirect: "error" })
   } catch {
     return { error: errorBody(400, "sub2api_model_request_invalid", "模型请求构造失败") }
@@ -665,19 +778,23 @@ function modelRequest(input, init = {}, site, key) {
 }
 
 async function runModelRequest({ input, init, site, auth }) {
-  const apiId = await requestModelId(input, init)
   const images = isImagesUrl(input)
   const npm = images ? undefined : protocolFromUrl(input)
+  const gemini = npm === "@ai-sdk/google"
+  const apiId = gemini ? parseGeminiUrl(input)?.modelId : await requestModelId(input, init)
   const selected = selectRouteForRequest(auth, apiId, npm, { images })
   if (selected.error) return selected.error
-  const built = modelRequest(input, init, site, selected.key.key)
+  const built = modelRequest(input, init, site, selected.key.key, { gemini })
   if (built.error) return built.error
   let request = built.request
   try {
-    request = await rewriteModelBody(request, selected.apiId, selected.raw)
+    request = gemini
+      ? await rewriteGeminiRequest(request, site, selected.raw)
+      : await rewriteModelBody(request, selected.apiId, selected.raw)
   } catch {
     return errorBody(400, "sub2api_model_request_invalid", "模型请求构造失败")
   }
+  if (request?.error) return request.error
   try {
     return await fetch(request)
   } catch (error) {
@@ -733,6 +850,7 @@ async function discoverModelSources(site, keys, protocol, opts = {}) {
         sources.push({
           items,
           npm: protocolNpm(protocol, key.platform),
+          resolveNpm: (item) => protocolNpm(protocol, key.platform, item?.id),
           keyId: key.id,
           ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
           ...(key.groupName ? { groupName: key.groupName } : {}),
@@ -753,7 +871,10 @@ async function buildModelRoutes(site, keys, protocol, opts = {}) {
   try {
     const sources = await discoverModelSources(site, keys, protocol, opts)
     if (!sources.length) return {}
-    return catalogFromSources(sources, { apiUrl: apiBase(site) }).routes
+    return catalogFromSources(sources, {
+      apiUrl: apiBase(site),
+      apiUrlForNpm: (npm) => apiUrlForProtocol(site, npm),
+    }).routes
   } catch {
     return {}
   }
@@ -1138,7 +1259,7 @@ const OPERATION_PROMPT = {
 }
 const PROTOCOL_PROMPT = {
   type: "select", key: "protocol",
-  message: "模型接口协议（auto：Anthropic→Messages，OpenAI/Grok→Responses，其他→Chat）",
+  message: "模型接口协议（auto：Anthropic→Messages，OpenAI/Grok→Responses，Gemini→Gemini 原生，Antigravity 按模型分流，其他→Chat）",
   options: PROTOCOL_OPTIONS,
 }
 const PROMPTS = [
@@ -1465,7 +1586,10 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
         try {
           const sources = await discoverModelSources(site, keys, protocol, { signal, errors: modelErrors })
           if (!sources.length) throw new Error("no model source")
-          const catalog = catalogFromSources(sources, { apiUrl: apiBase(site) })
+          const catalog = catalogFromSources(sources, {
+            apiUrl: apiBase(site),
+            apiUrlForNpm: (npm) => apiUrlForProtocol(site, npm),
+          })
           if (!catalog.models) throw new Error("no models")
           rememberRoutes(effectiveAuth, catalog.routes)
           if (siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
@@ -1553,7 +1677,7 @@ async function nativeSettings(input, options, slots) {
   }
 
   const accountSettings = createAccountSettings({
-    input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, credentialsChanged, credentialUpdate,
+    input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, nativeProtocols, credentialsChanged, credentialUpdate,
     globalNativeDefaults,
     fetchNativeModels,
     siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
@@ -1630,8 +1754,9 @@ export const Sub2APISite16 = makeSiteSlot(15)
 
 export const _internal = {
   protocolChoice, operationChoice, protocolNpm, protocolForAuth, protocolFromUrl, isImagesUrl,
+  isHybridPlatform, nativeProtocol, nativeProtocols, parseGeminiUrl, encodeGeminiModelPath, apiUrlForProtocol,
   modelRequest, runModelRequest, selectRouteForRequest, parseNamespacedApiId,
-  requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
+  requestModelId, rewriteModelBody, rewriteGeminiRequest, extractMultipartBoundary, findMultipartModelSpan,
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel, formatRateMultiplier,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
   describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots, resolveProviderSlots,

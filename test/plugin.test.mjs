@@ -122,7 +122,7 @@ test('auth method asks native fields plus operation/protocol selects and has no 
   assert.deepEqual(operation.options.map((option) => option.value), ['use', 'add', 'delete']);
   const select = method.prompts[4];
   assert.equal(select.type, 'select');
-  assert.deepEqual(select.options.map((option) => option.value), ['auto', 'responses', 'messages', 'chat']);
+  assert.deepEqual(select.options.map((option) => option.value), ['auto', 'responses', 'messages', 'gemini', 'chat']);
   assert.equal(typeof method.ask, 'function');
   assert.equal(value.auth.models, undefined);
   assert.equal(typeof value.provider.models, 'function');

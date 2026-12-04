@@ -54,6 +54,8 @@
 
 - Anthropic → `@ai-sdk/anthropic`（Messages）
 - OpenAI / Grok → `@ai-sdk/openai`（Responses）
+- Gemini / Google → `@ai-sdk/google`（Gemini 原生 `/v1beta`）
+- Antigravity 混合分组 → 按模型分流（`claude*` → Messages，`gemini*` → Gemini 原生，其他 → Chat Completions）
 - 其他或未知平台 → `@ai-sdk/openai-compatible`（Chat Completions）
 
 若某个模型的 API ID 同时出现在不同分组，插件会为每个分组暴露独立的 API ID，格式为 `g<分组>[:k<Key编号>]/原始ID`，例如 `g12:k11/claude-sonnet`。采用前缀形式后，Magpie 仍能取最后一个 `/` 之后的原始模型 ID 去匹配 `models.dev` 中的上下文窗口、最大输出、图像输入与推理档位等元数据；同时插件通过 `former` 字段和请求解析继续兼容旧的 `原始ID@sub2api:g<分组>[:k<Key编号>]` 配置。单分组模型的显示名称保持站点返回的原始名称；同一原始 ID 跨分组时，为避免模型选择器里出现无法区分的同名项，显示名称会追加安全的分组标签（优先分组名称，其次分组编号），例如 `Claude Sonnet · 分组 Group One`。若站点在 Key/分组接口或 `/v1/models` 中返回了计费倍率（`rate_multiplier` / `effective_rate_multiplier` 等），显示名称末尾还会自动附带倍率标识（如 `· 0.5x`）。请求到达插件时：
@@ -64,7 +66,7 @@
 
 因此同一原始模型 ID 在不同分组/协议下不会误用其他分组的 Key。若请求路径的协议与所选分组平台不一致，插件返回 404，而不是把请求发给错误的分组。旧账户只有 `auth.key`、没有分组信息时仍可工作；无法确定分组时会按请求路径和已知平台选择 Key。
 
-登录时选择的“模型协议”仍可强制覆盖自动判断：选 `messages`、`responses` 或 `chat` 后，所有模型都按该协议暴露。通常保留 `auto`。
+登录时选择的“模型协议”仍可强制覆盖自动判断：选 `messages`、`responses`、`gemini` 或 `chat` 后，所有模型都按该协议暴露。通常保留 `auto`。
 
 图像模型（`gpt-image-*`、`dall-e-*`、`chatgpt-image-*`、`gemini-*-image*`、`*banana*`、`flux*`、`seedream*`、`imagen*`、`qwen-image*`、`cogview*`、`wanx*`、`sdxl*` 等，或上游 `/v1/models` 显式声明仅输出图像的模型）会自动标记为仅图像输出并使用 `@ai-sdk/openai-compatible`，以便 Magpie 将其识别并单列到 **图像模型** 区域，请求也会自动路由到对应的 `/v1/images/generations`、`/v1/images/edits`（支持 JSON 与 `multipart/form-data`）以及聊天生图回退接口 `/v1/chat/completions`。
 

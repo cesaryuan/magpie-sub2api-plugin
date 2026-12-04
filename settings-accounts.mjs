@@ -52,7 +52,7 @@ function referencesFor(dir, plan) {
 
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
-  input, slots, readKeys, makePluginAuth, nativeProtocol, extractRawEmail, formatAccountLabel,
+  input, slots, readKeys, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
   credentialsChanged, credentialUpdate, siteMeta, globalNativeDefaults = {}, fetchNativeModels,
 }) {
   const dir = input.directory
@@ -254,7 +254,12 @@ export function createAccountSettings({
         accountOnly: shares, role: "destination", account: email })
     }
 
-    const keysWithProtocol = result.keys.map((key) => ({ ...key, protocol: nativeProtocol(result.auth, key) }))
+    const keysWithProtocol = result.keys.map((key) => {
+      const protocols = typeof nativeProtocols === "function"
+        ? nativeProtocols(result.auth, key)
+        : [nativeProtocol(result.auth, key)]
+      return { ...key, protocol: protocols[0], ...(protocols.length > 1 ? { protocols } : {}) }
+    })
     const nativeConfig = resolveNativeConfig(globalNativeDefaults, slot?.nativeDefaults)
     let modelsByTarget = null
     if (mode !== "plugin" && keysWithProtocol.length && nativeConfig.effective.modelSelection === "all" && typeof fetchNativeModels === "function") {
