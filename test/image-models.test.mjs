@@ -22,11 +22,13 @@ function mockFetch(handler) {
   };
 }
 
-test('isImageOnlyModel identifies OpenAI/relay image models and excludes video or text+image models', () => {
+test('isImageOnlyModel identifies OpenAI/Gemini/relay image models and excludes video or utility models', () => {
   for (const id of [
     'gpt-image-1', 'gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.6-sunburst',
     'chatgpt-image-latest', 'dall-e-3', 'imagen-4.0', 'flux-pro', 'seedream-3.0',
     'qwen-image-plus', 'cogview-4', 'sdxl-turbo', 'z-image', 'z-image-turbo',
+    'gemini-3.1-flash-image', 'gemini-3.1-flash-image-2k', 'gemini-3.0-pro-image-4k',
+    'gemini-3-pro-image-preview-az', 'gemini-nano-banana-2.1', 'gemini-nano-banana-2.1-az',
   ]) {
     assert.equal(isImageOnlyModel({ id }), true, `expected ${id} to be image-only`);
   }
@@ -37,11 +39,14 @@ test('isImageOnlyModel identifies OpenAI/relay image models and excludes video o
   for (const item of [
     { id: 'gpt-5.4' },
     { id: 'claude-sonnet-4-5' },
+    { id: 'gemini-2.5-pro' },
     { id: 'sora-2' },
     { id: 'grok-imagine-video' },
     { id: 'wanx2.1-t2v' },
     { id: 'wan2.5-i2v' },
-    { id: 'gemini-2.5-flash-image', modalities: { output: ['text', 'image'] } },
+    { id: 'text-embedding-image-v1' },
+    { id: 'gemini-deep-research-image' },
+    { id: 'custom-multimodal', modalities: { output: ['text', 'image'] } },
   ]) {
     assert.equal(isImageOnlyModel(item), false, `expected ${item.id} NOT to be image-only`);
   }
@@ -96,6 +101,7 @@ test('loader routes /v1/images/generations JSON and /v1/images/edits multipart w
       ],
       modelRoutes: {
         'g2:k22/gpt-image-2': { id: 'gpt-image-2', npm: '@ai-sdk/openai-compatible', keys: ['22'], imageOnly: true },
+        'g2:k22/gemini-3.1-flash-image': { id: 'gemini-3.1-flash-image', npm: '@ai-sdk/openai-compatible', keys: ['22'], imageOnly: true },
       },
     },
   };
@@ -150,6 +156,15 @@ test('loader routes /v1/images/generations JSON and /v1/images/edits multipart w
     const pngOffset = received[1].body.byteLength - tail.byteLength - PNG_BYTES.byteLength;
     assert.deepEqual(received[1].body.subarray(pngOffset, pngOffset + PNG_BYTES.byteLength), PNG_BYTES);
 
+    const chatDrawRes = await loader.fetch(new Request(`${SITE}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'g2:k22/gemini-3.1-flash-image', modalities: ['image', 'text'], messages: [{ role: 'user', content: 'draw a magpie' }] }),
+    }));
+    assert.equal(chatDrawRes.status, 200);
+    assert.equal(received[2].auth, `Bearer ${KEY_OPENAI}`);
+    assert.equal(JSON.parse(new TextDecoder().decode(received[2].body)).model, 'gemini-3.1-flash-image');
+
     const coldAuth = { ...auth, metadata: { ...auth.metadata, modelRoutes: undefined } };
     const coldLoader = await hooks.auth.loader(async () => coldAuth);
     const coldRes = await coldLoader.fetch(new Request(`${SITE}/v1/images/generations`, {
@@ -158,7 +173,7 @@ test('loader routes /v1/images/generations JSON and /v1/images/edits multipart w
       body: JSON.stringify({ model: 'gpt-image-2', prompt: 'cold' }),
     }));
     assert.equal(coldRes.status, 200);
-    assert.equal(received[2].auth, `Bearer ${KEY_OPENAI}`);
+    assert.equal(received[3].auth, `Bearer ${KEY_OPENAI}`);
   } finally {
     q.restore();
   }

@@ -8,24 +8,21 @@ const BLOCKED_IDS = new Set(["__proto__", "constructor", "prototype"])
 const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
 const LEGACY_MARKER = "@sub2api:"
 const IMAGES_API_MARKERS = [
-  "gpt-image",
-  "chatgpt-image",
-  "dall-e",
+  "image",
   "imagen",
   "imagine",
-  "qwen-image",
-  "wanx",
-  "wan2",
+  "dall-e",
+  "flux",
   "seedream",
   "cogview",
-  "flux",
   "stable-diffusion",
   "sdxl",
+  "wanx",
+  "wan2",
   "kolors",
   "hidream",
+  "banana",
   "sensenova-u1",
-  "hy-image",
-  "h3-image",
 ]
 
 function bareModelId(id) {
@@ -41,9 +38,16 @@ function isVideoModelId(id) {
   return words.some((word) => word === "video" || word === "t2v" || word === "i2v")
 }
 
+function isNonImageUtilityId(id) {
+  const lower = String(id ?? "").toLowerCase()
+  return lower.includes("embed") || lower.includes("rerank") || lower.includes("whisper") ||
+    lower.includes("transcribe") || lower.includes("deep-research") ||
+    lower.startsWith("tts-") || lower.includes("-tts")
+}
+
 function isImagesApiModelId(id) {
   const lower = String(id ?? "").toLowerCase()
-  if (!lower || isVideoModelId(lower)) return false
+  if (!lower || isVideoModelId(lower) || isNonImageUtilityId(lower)) return false
   const bare = bareModelId(lower)
   if (bare === "z-image" || bare.startsWith("z-image-")) return true
   return IMAGES_API_MARKERS.some((marker) => lower.includes(marker))

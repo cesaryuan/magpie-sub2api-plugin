@@ -382,15 +382,17 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
   if (!keys.length) return { error: errorBody(401, "sub2api_model_key_missing", "Sub2API 模型 Key 缺失，请重新登录") }
   const routes = authRoutes(auth)
   const route = apiId && own(routes, apiId) && isObject(routes[apiId]) ? routes[apiId] : null
+  const parsed = parseNamespacedApiId(apiId)
+  const imageModel = images || route?.imageOnly === true || isImageOnlyModel(parsed ? parsed.raw : apiId)
+  const relaxForImage = images || (imageModel && (!npm || npm === "@ai-sdk/openai-compatible"))
   if (route) {
     if (!images && npm && route.npm && route.npm !== npm) {
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
     const candidates = resolveRouteKeys(auth, route.keys)
-      .filter((key) => images || !npm || protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+      .filter((key) => relaxForImage || !npm || protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
     if (candidates.length) return { key: candidates[0], apiId, raw: typeof route.id === "string" ? route.id : apiId }
   }
-  const parsed = parseNamespacedApiId(apiId)
   if (parsed) {
     let candidates = parsed.kind === "g"
       ? keys.filter((key) => key.groupId !== undefined && sameId(key.groupId, parsed.id))
@@ -400,19 +402,19 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
         const preferred = candidates.find((key) => sameId(key.id, parsed.keyId))
         if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
       }
-      const matching = !images && npm
+      const matching = !relaxForImage && npm
         ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
         : candidates
       if (matching.length) return { key: matching[0], apiId, raw: parsed.raw }
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
   }
-  if (!images && npm) {
+  if (!relaxForImage && npm) {
     const candidates = keys.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
     if (candidates.length) return { key: candidates[0], apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
     return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
   }
-  if (images) {
+  if (relaxForImage) {
     const preferred = keys.find((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) !== "@ai-sdk/anthropic")
     if (preferred) return { key: preferred, apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
   }
