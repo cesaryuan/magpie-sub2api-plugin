@@ -13,6 +13,148 @@ function digest(value) {
   return createHash("sha256").update(value).digest("hex").slice(0, 20)
 }
 
+/** Compute Magpie's 10-hex-char lowercase key fingerprint (sha256[:5]). */
+export function magpieKeyId(key) {
+  if (typeof key !== "string" || !key) return ""
+  return createHash("sha256").update(key, "utf8").digest().subarray(0, 5).toString("hex")
+}
+
+/** Round a price multiplier to Magpie's 3-decimal positive priceRate precision, or null when invalid/unset. */
+function roundPriceRate(value) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null
+  const rounded = Number(value.toFixed(3))
+  return rounded > 0 && rounded <= 1000 ? rounded : null
+}
+
+/** Resolve automatic Magpie priceRate / keyPriceRates from Sub2API key/group rate multipliers. */
+function resolveAutoRates(mode, members, resolvedConfig) {
+  const manualPriceRate = typeof resolvedConfig.effective.priceRate === "number" && resolvedConfig.effective.priceRate > 0
+  const topUpRate = typeof resolvedConfig.effective.topUpRate === "number" && resolvedConfig.effective.topUpRate > 0
+    ? resolvedConfig.effective.topUpRate
+    : 0
+
+  const rawKeyRates = {}
+  const distinctRates = new Set()
+  let allHaveRate = members.length > 0
+
+  for (const member of members) {
+    const rate = roundPriceRate(member?.rateMultiplier)
+    const kid = magpieKeyId(member?.key)
+    if (rate === null) {
+      allHaveRate = false
+    } else {
+      distinctRates.add(rate)
+      if (kid) rawKeyRates[kid] = rate
+    }
+  }
+
+  if (mode === "group") {
+    let groupRate = null
+    for (const member of members) {
+      const rate = roundPriceRate(member?.rateMultiplier)
+      if (rate !== null) {
+        groupRate = rate
+        break
+      }
+    }
+    const autoPriceRate = !manualPriceRate && groupRate !== null
+      ? roundPriceRate(topUpRate > 0 ? groupRate * topUpRate : groupRate)
+      : null
+    return { autoPriceRate, autoKeyPriceRates: null, rawGroupRate: groupRate, rawKeyRates }
+  }
+
+  if (manualPriceRate) {
+    return { autoPriceRate: null, autoKeyPriceRates: null, rawGroupRate: null, rawKeyRates }
+  }
+
+  if (topUpRate > 0) {
+    // Never write keyPriceRates when topUpRate > 0 because Magpie gives keyPriceRates precedence over topUpRate × groupRate.
+    const uniformRate = allHaveRate && distinctRates.size === 1 ? [...distinctRates][0] : null
+    const autoPriceRate = uniformRate !== null ? roundPriceRate(uniformRate * topUpRate) : null
+    return { autoPriceRate, autoKeyPriceRates: null, rawGroupRate: uniformRate, rawKeyRates }
+  }
+
+  if (allHaveRate && distinctRates.size === 1) {
+    const uniformRate = [...distinctRates][0]
+    return { autoPriceRate: uniformRate, autoKeyPriceRates: null, rawGroupRate: uniformRate, rawKeyRates }
+  }
+
+  if (Object.keys(rawKeyRates).length > 0) {
+    return { autoPriceRate: null, autoKeyPriceRates: rawKeyRates, rawGroupRate: null, rawKeyRates }
+  }
+
+  return { autoPriceRate: null, autoKeyPriceRates: null, rawGroupRate: null, rawKeyRates }
+}
+
+/** Sync auto-derived group/key rates onto a native Magpie provider without overriding user manual edits. */
+function syncAutoRatesOnProvider(provider, { isNew, resolvedConfig, autoRates, priorTopUpRate, activeKeyIds }) {
+  if (provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
+    const nextMap = {}
+    for (const [kid, val] of Object.entries(provider.keyPriceRates)) {
+      if (activeKeyIds.has(kid)) nextMap[kid] = val
+    }
+    if (Object.keys(nextMap).length) provider.keyPriceRates = nextMap
+    else delete provider.keyPriceRates
+  }
+
+  const nextTopUpRate = typeof provider.topUpRate === "number" && provider.topUpRate > 0 ? provider.topUpRate : 0
+  const manualPriceRate = typeof resolvedConfig.effective.priceRate === "number" && resolvedConfig.effective.priceRate > 0
+  if (manualPriceRate || !autoRates) return
+
+  if (isNew) {
+    if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
+    if (autoRates.autoKeyPriceRates) provider.keyPriceRates = { ...autoRates.autoKeyPriceRates }
+    return
+  }
+
+  const topUpTouched = resolvedConfig.explicitKeys.has("topUpRate")
+  if (priorTopUpRate === 0 && nextTopUpRate > 0 && topUpTouched) {
+    if (provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
+      const nextMap = {}
+      for (const [kid, val] of Object.entries(provider.keyPriceRates)) {
+        if (autoRates.rawKeyRates[kid] !== val) nextMap[kid] = val
+      }
+      if (Object.keys(nextMap).length) provider.keyPriceRates = nextMap
+      else delete provider.keyPriceRates
+    }
+    if (autoRates.rawGroupRate !== null && (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate))) {
+      if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
+      else delete provider.priceRate
+    }
+    return
+  }
+
+  if (priorTopUpRate > 0 && nextTopUpRate === 0 && topUpTouched) {
+    if (autoRates.rawGroupRate !== null && (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate * priorTopUpRate))) {
+      if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
+      else delete provider.priceRate
+    }
+    if (autoRates.autoKeyPriceRates) {
+      const map = provider.keyPriceRates && typeof provider.keyPriceRates === "object" ? { ...provider.keyPriceRates } : {}
+      for (const [kid, rate] of Object.entries(autoRates.autoKeyPriceRates)) {
+        if (!Object.prototype.hasOwnProperty.call(map, kid)) map[kid] = rate
+      }
+      if (Object.keys(map).length) provider.keyPriceRates = map
+    }
+    return
+  }
+
+  if (autoRates.autoPriceRate !== null && !provider.priceRate && !provider.keyPriceRates) {
+    provider.priceRate = autoRates.autoPriceRate
+  }
+  if (autoRates.autoKeyPriceRates) {
+    const map = provider.keyPriceRates && typeof provider.keyPriceRates === "object" ? { ...provider.keyPriceRates } : {}
+    let changed = false
+    for (const [kid, rate] of Object.entries(autoRates.autoKeyPriceRates)) {
+      if (!Object.prototype.hasOwnProperty.call(map, kid)) {
+        map[kid] = rate
+        changed = true
+      }
+    }
+    if (changed && Object.keys(map).length) provider.keyPriceRates = map
+  }
+}
+
 /** Sanitize a provider ID segment into Magpie's safe slug alphabet. */
 function sanitizeIdPart(value) {
   return String(value ?? "")
@@ -447,6 +589,7 @@ export function planNativeProviders({
         keySlugs,
         name: targetCardName(nameTemplate, groupTemplateVars(name, group, members, identity)),
         keys: members,
+        autoRates: resolveAutoRates("group", members, resolvedConfig),
         fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
       })
     }
@@ -460,6 +603,7 @@ export function planNativeProviders({
       keySlugs: null,
       name: targetCardName(nameTemplate, { site: name, account: identity || "" }),
       keys,
+      autoRates: resolveAutoRates("site", keys, resolvedConfig),
       fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
     })
   }
@@ -518,12 +662,19 @@ export function planNativeProviders({
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: true, fetchedModels: target.fetchedModels, site,
       })
+      const activeKeyIds = new Set(
+        [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
+      )
+      syncAutoRatesOnProvider(provider, {
+        isNew: true, resolvedConfig, autoRates: target.autoRates, priorTopUpRate: 0, activeKeyIds,
+      })
       data.providers.push(provider)
       changes.created.push(card(provider))
       addedNative = true
     } else {
       matchedRecords.add(record)
       const old = structuredClone(provider)
+      const priorTopUpRate = typeof old.topUpRate === "number" && old.topUpRate > 0 ? old.topUpRate : 0
       // Seamlessly migrate un-renamed legacy GUID IDs to the new concise ID, keeping old ID in `was`.
       if (record.legacy && provider.id === target.legacyId) {
         const nextId = pickAvailableId(target.preferredId, data.providers, removedProviders, provider)
@@ -551,6 +702,12 @@ export function planNativeProviders({
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: false, fetchedModels: target.fetchedModels, site,
+      })
+      const activeKeyIds = new Set(
+        [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
+      )
+      syncAutoRatesOnProvider(provider, {
+        isNew: false, resolvedConfig, autoRates: target.autoRates, priorTopUpRate, activeKeyIds,
       })
       if (Object.keys({ ...old, ...provider })
         .some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {

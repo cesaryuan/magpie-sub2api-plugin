@@ -81,6 +81,14 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(appCode.includes('mode: "disable"'));
   assert.ok(appCode.includes('toggleSiteDisabled'));
   assert.ok(appCode.includes('confirmDisableSiteTitle'));
+  assert.ok(appCode.includes('site-host-link'));
+  assert.ok(appCode.includes('noopener noreferrer'));
+  assert.ok(appCode.includes('open-url'));
+  assert.ok(appCode.includes('siteKeysUrl'));
+  assert.ok(appCode.includes('trigger.setAttribute("role", "button")'));
+  assert.ok(appCode.includes('site-recharge-rate'));
+  assert.ok(appCode.includes('edTopUpReadBtn'));
+  assert.ok(appCode.includes('ed-inline-action'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {
@@ -209,6 +217,14 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   const disOut = structuredClone(ui.rowsToOptions(disRows));
   assert.equal(disOut.sites[0].disabled, true);
   assert.equal('disabled' in disOut.sites[1], false);
+
+  assert.equal(ui.siteKeysUrl('https://sub2api.wishtoapp.com'), 'https://sub2api.wishtoapp.com/keys');
+  assert.equal(ui.siteKeysUrl('https://relay.example.com/prefix/'), 'https://relay.example.com/prefix/keys');
+  assert.equal(ui.siteKeysUrl('http://localhost:3000/'), 'http://localhost:3000/keys');
+  assert.equal(ui.siteKeysUrl(''), '');
+  assert.equal(ui.siteKeysUrl('https://example.com/v1'), '');
+  assert.equal(ui.siteKeysUrl('http://remote.example.com'), '');
+  assert.equal(ui.siteKeysUrl('javascript:alert(1)'), '');
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {
@@ -233,6 +249,7 @@ test('native-settings service serves unified settings HTML, bridge shim, app.js,
     assert.equal(res.status, 200, `GET ${route}`);
     assert.match(res.headers.get('content-type') || '', new RegExp(expectedType));
     assert.equal(res.headers.get('access-control-allow-origin'), 'null');
+    assert.match(res.headers.get('content-security-policy') || '', /\ballow-popups\b[\s\S]*\ballow-popups-to-escape-sandbox\b/);
     const body = await res.text();
     assert.ok(body.includes(expectedSnippet), `${route} should include ${expectedSnippet}`);
   }

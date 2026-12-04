@@ -1,7 +1,8 @@
+import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { randomUUID, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { ApiError } from "./internal.mjs"
+import { ApiError, normalizeSite } from "./internal.mjs"
 
 const PLAN_TTL = 120_000
 const ASSETS = new Map([
@@ -37,8 +38,39 @@ async function readInput(request) {
   }
 }
 
+/** Resolve the validated Sub2API API keys management URL for a configured site. */
+export function resolveKeysPageUrl(site) {
+  return `${normalizeSite(site)}/keys`
+}
+
+/** Choose the OS-native detached command to open an external URL without a shell. */
+export function externalOpenCommand(url, platform = process.platform) {
+  if (platform === "win32") {
+    return { command: "rundll32.exe", args: ["url.dll,FileProtocolHandler", url] }
+  }
+  if (platform === "darwin") {
+    return { command: "open", args: [url] }
+  }
+  return { command: "xdg-open", args: [url] }
+}
+
+/** Launch an external URL in the user's default browser without invoking a shell. */
+async function openExternalUrl(url) {
+  const { command, args } = externalOpenCommand(url)
+  await new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
+    child.once("error", () => {
+      reject(new ApiError("open_failed", "无法自动打开浏览器，请手动访问该站点"))
+    })
+    child.once("spawn", () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
 /** Serve the sync settings and the authenticated preview/apply endpoints. */
-export function createNativeSettings({ key, expires, list, siteMetaList, balances, prepare, apply, applied }) {
+export function createNativeSettings({ key, expires, list, siteMetaList, balances, siteRechargeRate, prepare, apply, applied, openUrl = openExternalUrl }) {
   const plans = new Map()
   return createServer(async (request, response) => {
     const origin = request.headers.origin
@@ -53,7 +85,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
     response.setHeader("Referrer-Policy", "no-referrer")
     response.setHeader("X-Content-Type-Options", "nosniff")
     const loopback = `http://127.0.0.1:${request.socket.localPort}`
-    response.setHeader("Content-Security-Policy", `sandbox allow-scripts; default-src 'none'; script-src 'self' ${loopback}; style-src 'self' ${loopback} 'unsafe-inline'; img-src 'self' ${loopback} data:; connect-src 'self' ${loopback}; base-uri 'none'; form-action 'none'`)
+    response.setHeader("Content-Security-Policy", `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'self' ${loopback}; style-src 'self' ${loopback} 'unsafe-inline'; img-src 'self' ${loopback} data:; connect-src 'self' ${loopback}; base-uri 'none'; form-action 'none'`)
     const asset = ASSETS.get(route)
     if (request.method === "GET" && asset) {
       try {
@@ -74,7 +106,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
       response.end(JSON.stringify(value))
     }
 
-    if (!["/api/accounts", "/api/site-meta", "/api/balances", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
+    if (!["/api/accounts", "/api/site-meta", "/api/balances", "/api/site-recharge-rate", "/api/open-url", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
     response.setHeader("Access-Control-Allow-Origin", "null")
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
@@ -101,6 +133,24 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
         const account = typeof input?.account === "string" ? input.account : ""
         const force = input?.force === true
         return json(200, typeof balances === "function" ? await balances({ account, force }) : { balances: {} })
+      }
+      if (route === "/api/site-recharge-rate") {
+        const site = normalizeSite(input?.site)
+        const slot = typeof input?.slot === "string" ? input.slot : ""
+        if (typeof siteRechargeRate !== "function") {
+          return json(200, { ok: false, reason: "unsupported", message: "当前服务不支持读取站点充值配置，请手动填写。" })
+        }
+        return json(200, await siteRechargeRate({ site, slot }))
+      }
+      if (route === "/api/open-url") {
+        const url = resolveKeysPageUrl(input?.site)
+        try {
+          await openUrl(url)
+        } catch (err) {
+          if (err instanceof ApiError) throw err
+          throw new ApiError("open_failed", "无法自动打开浏览器，请手动访问该站点")
+        }
+        return json(200, { ok: true, url })
       }
       const now = Date.now()
       for (const [id, entry] of plans) if (entry.expires <= now) plans.delete(id)

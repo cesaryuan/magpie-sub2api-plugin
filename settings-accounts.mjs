@@ -56,7 +56,7 @@ function referencesFor(dir, plan) {
 
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
-  input, slots, readKeys, readUsage, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
+  input, slots, readKeys, readUsage, readRechargeRate, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
   credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, fetchNativeModels,
 }) {
   const dir = input.directory
@@ -351,6 +351,44 @@ export function createAccountSettings({
     }
     await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker))
     return { balances: out }
+  }
+
+  /** Probe the site's built-in payment/settings endpoints for topUpRate (balance_recharge_multiplier). */
+  async function siteRechargeRate({ site: rawSite, slot: slotId = "" } = {}) {
+    const site = normalizeSite(rawSite)
+    if (typeof readRechargeRate !== "function") {
+      return { ok: false, reason: "unsupported", message: "当前服务不支持读取站点充值配置，请手动填写。" }
+    }
+    const found = state()
+    const assignments = assignSlots(found.accounts)
+    const assignedId = slotId ? assignments.bySlot.get(slotId) : ""
+    let account = assignedId ? found.accounts.get(assignedId) : null
+    if (account && account.site !== site) account = null
+    if (!account) {
+      for (const acct of found.accounts.values()) {
+        if (acct.site === site) {
+          account = acct
+          break
+        }
+      }
+    }
+    const signal = AbortSignal.timeout(10_000)
+    if (account?.entries?.length) {
+      const source = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      return await readRechargeRate(source.auth, {
+        signal,
+        async save(updated) {
+          if (typeof credentialsChanged !== "function" || typeof credentialUpdate !== "function") return
+          if (!source || !credentialsChanged(source.auth, updated)) return
+          const latest = state().auths[source.key]
+          if (latest && !credentialsChanged(source.auth, latest)) {
+            const next = credentialUpdate(latest, updated)
+            await put(source.key, next)
+          }
+        },
+      })
+    }
+    return await readRechargeRate(site, { signal })
   }
 
   /** Fetch missing site names and CSP-safe data-URI icons in parallel for the settings UI. */
@@ -818,5 +856,5 @@ export function createAccountSettings({
     return task
   }
 
-  return { list, siteMetaList: fetchSiteMetaList, balances, prepare, apply }
+  return { list, siteMetaList: fetchSiteMetaList, balances, siteRechargeRate, prepare, apply }
 }

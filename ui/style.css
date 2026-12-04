@@ -409,6 +409,7 @@ body {
   min-width: 0;
   flex: 1 1 220px;
   border: none;
+  border-radius: 6px;
   background: transparent;
   padding: 2px 0;
   margin: 0;
@@ -528,6 +529,28 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.site-host-link,
+.site-host-link:visited {
+  color: var(--s2a-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--s2a-faint);
+  text-underline-offset: 2px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+
+.site-host-link:hover,
+.site-host-link:focus-visible {
+  color: var(--s2a-accent);
+  text-decoration-color: var(--s2a-accent);
+}
+
+.site-host-link:focus-visible {
+  outline: 2px solid var(--s2a-accent);
+  outline-offset: 1px;
 }
 
 /* ---- Row Right Strip (Horizontal Space Utilization) ---- */
@@ -1617,6 +1640,27 @@ body {
 .ed-proxy-row input {
   flex: 1 1 180px;
   min-width: 0;
+}
+
+.ed-inline-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ed-inline-note {
+  margin: 2px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.ed-inline-note.is-ok {
+  color: var(--s2a-ok);
+}
+
+.ed-inline-note.is-warn {
+  color: var(--s2a-warn);
 }
 
 .ed-headers {

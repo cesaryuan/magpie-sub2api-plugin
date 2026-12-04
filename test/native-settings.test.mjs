@@ -1,10 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { applyNativeProviders, planNativeProviders } from "../native-providers.mjs"
-import { createNativeSettings } from "../native-settings.mjs"
+import { parsePaymentRechargeRate, readSiteRechargeRate } from "../internal.mjs"
+import { applyNativeProviders, magpieKeyId, planNativeProviders } from "../native-providers.mjs"
+import { createNativeSettings, externalOpenCommand, resolveKeysPageUrl } from "../native-settings.mjs"
 import { createAccountSettings } from "../settings-accounts.mjs"
 
 const SITE = "https://relay.example.test/prefix"
@@ -216,6 +218,10 @@ test("native providers use concise IDs, trailing #id key labels, group rate+key 
   // Site overrides Global (topUpRate = 0.07 wins over 0.14), while inheriting untouched Global fields
   assert.equal(saved[0].topUpRate, 0.07)
   assert.equal(saved[0].rateReadHours, 6)
+  // Group mode also writes fallback priceRate = round3(groupRate * topUpRate) and keeps keyPriceRates unset
+  assert.equal(saved[0].priceRate, 0.035)
+  assert.equal(saved[1].priceRate, 0.105)
+  assert.equal(saved[0].keyPriceRates, undefined)
   assert.equal(saved[0].maxConcurrency, 4)
   assert.equal(saved[0].proxy, "direct")
   assert.equal(saved[0].routing, "rotate")
@@ -244,6 +250,11 @@ test("native providers use concise IDs, trailing #id key labels, group rate+key 
   assert.equal(merged.length, 1)
   assert.equal(merged[0].id, "sub2api-wyz")
   assert.equal(merged[0].unlisted, undefined) // global explicitly set unlisted: false
+  assert.equal(merged[0].priceRate, undefined)
+  assert.deepEqual(merged[0].keyPriceRates, {
+    [magpieKeyId("sk-claude-12")]: 0.5,
+    [magpieKeyId("sk-codex-45")]: 1.5,
+  })
   assert.deepEqual(merged[0].models, ["claude-sonnet-4-5", "gpt-5.2"])
   assert.equal(merged[0].keyName, "Claude · cc-main · #12")
   assert.equal(merged[0].keys[0].name, "Codex · codex-work · #45")
@@ -1213,4 +1224,376 @@ test("disabling a site removes its providers offline, archives session for re-en
   assert.deepEqual(finalProviders.map((p) => p.id), ["sub2api-nat-1"])
   const finalAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
   assert.equal(finalAuths[`sub2api-plg#${bobId}`].key, "sk-bob-plugin")
+})
+
+test("resolveKeysPageUrl, externalOpenCommand, and /api/open-url validate target URLs and handle opener errors", async (t) => {
+  assert.equal(resolveKeysPageUrl("https://sub2api.example.com/"), "https://sub2api.example.com/keys")
+  assert.equal(resolveKeysPageUrl("https://relay.example.test/prefix/"), "https://relay.example.test/prefix/keys")
+  assert.equal(resolveKeysPageUrl("http://localhost:8080/"), "http://localhost:8080/keys")
+  for (const bad of ["", "http://remote.example", "https://example.com/v1", "https://example.com/?a=1", "javascript:alert(1)"]) {
+    assert.throws(() => resolveKeysPageUrl(bad), /site URL is invalid/i)
+  }
+
+  assert.deepEqual(externalOpenCommand("https://sub2api.example.com/keys", "win32"), {
+    command: "rundll32.exe",
+    args: ["url.dll,FileProtocolHandler", "https://sub2api.example.com/keys"],
+  })
+  assert.deepEqual(externalOpenCommand("https://sub2api.example.com/keys", "darwin"), {
+    command: "open",
+    args: ["https://sub2api.example.com/keys"],
+  })
+  assert.deepEqual(externalOpenCommand("https://sub2api.example.com/keys", "linux"), {
+    command: "xdg-open",
+    args: ["https://sub2api.example.com/keys"],
+  })
+
+  const opened = []
+  let failWith = null
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    list: () => ({ sites: [], accounts: [] }),
+    prepare: () => { throw new Error("unused") },
+    apply: () => {},
+    async openUrl(url) {
+      if (failWith) throw failWith
+      opened.push(url)
+    },
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  const unauth = await fetch(base + "open-url", {
+    method: "POST",
+    headers: { Origin: "null" },
+    body: JSON.stringify({ site: SITE }),
+  })
+  assert.equal(unauth.status, 403)
+
+  const wrongMethod = await fetch(base + "open-url", {
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+  })
+  assert.equal(wrongMethod.status, 405)
+
+  for (const badBody of [{}, { site: "http://remote.example" }, { site: "https://example.com/v1" }, { site: "javascript:alert(1)" }]) {
+    const res = await fetch(base + "open-url", {
+      method: "POST",
+      headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+      body: JSON.stringify(badBody),
+    })
+    assert.equal(res.status, 400)
+  }
+  assert.equal(opened.length, 0)
+
+  const okRes = await fetch(base + "open-url", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ site: `${SITE}/` }),
+  })
+  assert.equal(okRes.status, 200)
+  assert.deepEqual(await okRes.json(), { ok: true, url: `${SITE}/keys` })
+  assert.deepEqual(opened, [`${SITE}/keys`])
+
+  const enoent = new Error("spawn xdg-open ENOENT")
+  enoent.code = "ENOENT"
+  failWith = enoent
+  const failRes = await fetch(base + "open-url", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ site: SITE }),
+  })
+  assert.equal(failRes.status, 400)
+  const failData = await failRes.json()
+  assert.match(failData.error, /无法自动打开浏览器/)
+  assert.equal(failData.error.includes("供应商配置"), false)
+})
+
+test("native group and merged cards derive Magpie priceRate and keyPriceRates safely across sync and topUpRate toggles", (t) => {
+  // 1. Group mode without topUpRate writes priceRate for positive finite multipliers and omits 0/undefined
+  const gFix = fixture(t)
+  const gKeys = [
+    { id: 1, name: "g-half", key: "sk-g1", groupId: 1, groupName: "Half", rateMultiplier: 0.5, protocol: "anthropic" },
+    { id: 2, name: "g-high", key: "sk-g2", groupId: 2, groupName: "High", rateMultiplier: 1.5, protocol: "responses" },
+    { id: 3, name: "g-one", key: "sk-g3", groupId: 3, groupName: "Std", rateMultiplier: 1, protocol: "chat" },
+    { id: 4, name: "g-free", key: "sk-g4", groupId: 4, groupName: "Free", rateMultiplier: 0, protocol: "chat" },
+    { id: 5, name: "g-unset", key: "sk-g5", groupId: 5, groupName: "Unknown", protocol: "chat" },
+  ]
+  applyNativeProviders(gFix.configDir, planNativeProviders({
+    configDir: gFix.configDir, site: "https://rates.example.test", identity: ACCOUNT, name: "Rates",
+    keys: gKeys, mode: "group", slotId: "sub2api-rates", slotPinned: true,
+  }))
+  const gSaved = JSON.parse(fs.readFileSync(gFix.file, "utf8")).providers
+  assert.deepEqual(gSaved.map((p) => p.priceRate), [0.5, 1.5, 1, undefined, undefined])
+
+  // 2. Merged mode with uniform positive rates writes provider.priceRate without redundant keyPriceRates
+  const uFix = fixture(t)
+  applyNativeProviders(uFix.configDir, planNativeProviders({
+    configDir: uFix.configDir, site: "https://uniform.example.test", identity: ACCOUNT, name: "Uniform",
+    keys: [
+      { id: 1, name: "u1", key: "sk-u1", groupId: 1, groupName: "G", rateMultiplier: 0.8, protocol: "anthropic" },
+      { id: 2, name: "u2", key: "sk-u2", groupId: 2, groupName: "H", rateMultiplier: 0.8, protocol: "responses" },
+    ],
+    mode: "site", slotId: "sub2api-uni", slotPinned: true,
+  }))
+  const uSaved = JSON.parse(fs.readFileSync(uFix.file, "utf8")).providers
+  assert.equal(uSaved[0].priceRate, 0.8)
+  assert.equal(uSaved[0].keyPriceRates, undefined)
+
+  // 3. Merged mode with topUpRate > 0 never writes keyPriceRates; uniform writes fallback priceRate
+  const tFix = fixture(t)
+  const mixedPlan = planNativeProviders({
+    configDir: tFix.configDir, site: "https://topup.example.test", identity: ACCOUNT, name: "TopUp",
+    keys: [
+      { id: 1, name: "m1", key: "sk-m1", groupId: 1, groupName: "A", rateMultiplier: 0.5, protocol: "anthropic" },
+      { id: 2, name: "m2", key: "sk-m2", groupId: 2, groupName: "B", rateMultiplier: 1.5, protocol: "responses" },
+    ],
+    mode: "site", slotId: "sub2api-top", slotPinned: true,
+    nativeConfig: { global: {}, site: { topUpRate: 0.07 } },
+  })
+  applyNativeProviders(tFix.configDir, mixedPlan)
+  let tSaved = JSON.parse(fs.readFileSync(tFix.file, "utf8")).providers
+  assert.equal(tSaved[0].topUpRate, 0.07)
+  assert.equal(tSaved[0].keyPriceRates, undefined)
+  assert.equal(tSaved[0].priceRate, undefined)
+
+  const uTopFix = fixture(t)
+  applyNativeProviders(uTopFix.configDir, planNativeProviders({
+    configDir: uTopFix.configDir, site: "https://topup2.example.test", identity: ACCOUNT, name: "TopUpUni",
+    keys: [
+      { id: 1, name: "u1", key: "sk-uu1", groupId: 1, groupName: "A", rateMultiplier: 0.8, protocol: "anthropic" },
+    ],
+    mode: "site", slotId: "sub2api-topu", slotPinned: true,
+    nativeConfig: { global: {}, site: { topUpRate: 0.07 } },
+  }))
+  const uTopSaved = JSON.parse(fs.readFileSync(uTopFix.file, "utf8")).providers
+  assert.equal(uTopSaved[0].priceRate, 0.056)
+  assert.equal(uTopSaved[0].keyPriceRates, undefined)
+
+  // 4. Manual priceRate override wins over automatic group/key rates
+  const mFix = fixture(t)
+  applyNativeProviders(mFix.configDir, planNativeProviders({
+    configDir: mFix.configDir, site: "https://manual.example.test", identity: ACCOUNT, name: "Manual",
+    keys: [
+      { id: 1, name: "a", key: "sk-ma", groupId: 1, groupName: "A", rateMultiplier: 0.5, protocol: "anthropic" },
+      { id: 2, name: "b", key: "sk-mb", groupId: 2, groupName: "B", rateMultiplier: 1.5, protocol: "responses" },
+    ],
+    mode: "site", slotId: "sub2api-man", slotPinned: true,
+    nativeConfig: { global: {}, site: { priceRate: 0.42 } },
+  }))
+  const mSaved = JSON.parse(fs.readFileSync(mFix.file, "utf8")).providers
+  assert.equal(mSaved[0].priceRate, 0.42)
+  assert.equal(mSaved[0].keyPriceRates, undefined)
+
+  // 5. Syncing an existing merged card preserves custom keyPriceRates, prunes removed keys, and cleans auto rates when enabling topUpRate
+  const sFix = fixture(t)
+  const kA = { id: 1, name: "a", key: "sk-sync-a", groupId: 1, groupName: "A", rateMultiplier: 0.5, protocol: "anthropic" }
+  const kB = { id: 2, name: "b", key: "sk-sync-b", groupId: 2, groupName: "B", rateMultiplier: 1.5, protocol: "responses" }
+  const kC = { id: 3, name: "c", key: "sk-sync-c", groupId: 3, groupName: "C", rateMultiplier: 0.9, protocol: "chat" }
+  const kD = { id: 4, name: "d", key: "sk-sync-d", groupId: 4, groupName: "D", rateMultiplier: 0.6, protocol: "chat" }
+  const idA = magpieKeyId(kA.key), idB = magpieKeyId(kB.key), idC = magpieKeyId(kC.key), idD = magpieKeyId(kD.key)
+
+  const initialPlan = planNativeProviders({
+    configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
+    keys: [kA, kB], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+  })
+  applyNativeProviders(sFix.configDir, initialPlan)
+
+  // User manually overrides kB's rate in Magpie UI
+  const disk = JSON.parse(fs.readFileSync(sFix.file, "utf8"))
+  disk.providers[0].keyPriceRates[idB] = 1.8
+  fs.writeFileSync(sFix.file, JSON.stringify(disk))
+
+  // Remove kA, keep kB (customized 1.8), add kC (0.9)
+  const sync1 = planNativeProviders({
+    configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
+    keys: [kB, kC], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+    knownCards: initialPlan.nativeCards,
+  })
+  applyNativeProviders(sFix.configDir, sync1)
+  let after1 = JSON.parse(fs.readFileSync(sFix.file, "utf8")).providers[0]
+  assert.deepEqual(after1.keyPriceRates, { [idB]: 1.8, [idC]: 0.9 })
+  assert.equal(after1.keyPriceRates[idA], undefined)
+
+  // Turn ON topUpRate: removes matching auto rate on kC, keeps user's manual 1.8 on kB
+  const sync2 = planNativeProviders({
+    configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
+    keys: [kB, kC], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+    knownCards: sync1.nativeCards,
+    nativeConfig: { global: {}, site: { topUpRate: 0.07 } },
+  })
+  applyNativeProviders(sFix.configDir, sync2)
+  let after2 = JSON.parse(fs.readFileSync(sFix.file, "utf8")).providers[0]
+  assert.equal(after2.topUpRate, 0.07)
+  assert.deepEqual(after2.keyPriceRates, { [idB]: 1.8 })
+
+  // Turn OFF topUpRate (site sets topUpRate: null) and add kD: preserves kB=1.8, backfills kC=0.9 & kD=0.6
+  const sync3 = planNativeProviders({
+    configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
+    keys: [kB, kC, kD], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+    knownCards: sync2.nativeCards,
+    nativeConfig: { global: {}, site: { topUpRate: null } },
+  })
+  applyNativeProviders(sFix.configDir, sync3)
+  let after3 = JSON.parse(fs.readFileSync(sFix.file, "utf8")).providers[0]
+  assert.equal(after3.topUpRate, undefined)
+  assert.deepEqual(after3.keyPriceRates, { [idB]: 1.8, [idC]: 0.9, [idD]: 0.6 })
+})
+
+test("parsePaymentRechargeRate, readSiteRechargeRate, and POST /api/site-recharge-rate read balance_recharge_multiplier safely", async (t) => {
+  assert.deepEqual(parsePaymentRechargeRate({ balance_recharge_multiplier: 14.2857 }), {
+    ok: true, multiplier: 14.2857, topUpRate: 0.07,
+  })
+  assert.deepEqual(parsePaymentRechargeRate({ payment: { balance_recharge_multiplier: "14", default_currency: "cny" } }), {
+    ok: true, multiplier: 14, topUpRate: 0.0714, currency: "CNY",
+  })
+  assert.deepEqual(parsePaymentRechargeRate({ config: { enabled: false } }), {
+    ok: false, reason: "payment_disabled",
+  })
+  assert.deepEqual(parsePaymentRechargeRate({ balance_recharge_multiplier: 0.0001 }), {
+    ok: false, reason: "out_of_range", multiplier: 0.0001,
+  })
+
+  const relaySite = "https://pay-relay.example.test"
+  const fakeFetch = (routes) => async (url) => {
+    const pathname = new URL(url).pathname
+    const hit = routes[pathname]
+    if (!hit) {
+      return new Response(JSON.stringify({ code: 404, message: "not found" }), {
+        status: 404, headers: { "content-type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify(hit.body), {
+      status: hit.status ?? 200, headers: { "content-type": "application/json" },
+    })
+  }
+
+  // Fallback chain: checkout-info 404 -> payment/config 200 -> returns topUpRate
+  const resFromConfig = await readSiteRechargeRate(relaySite, {
+    fetchImpl: fakeFetch({
+      "/api/v1/payment/config": { body: { code: 0, data: { enabled: true, balance_recharge_multiplier: 10, currency: "CNY" } } },
+    }),
+  })
+  assert.deepEqual(resFromConfig, { ok: true, multiplier: 10, topUpRate: 0.1, currency: "CNY", source: "payment-config" })
+
+  // Payment disabled without multiplier
+  const resDisabled = await readSiteRechargeRate(relaySite, {
+    fetchImpl: fakeFetch({
+      "/api/v1/payment/config": { body: { code: 0, data: { payment_enabled: false } } },
+    }),
+  })
+  assert.equal(resDisabled.ok, false)
+  assert.equal(resDisabled.reason, "payment_disabled")
+
+  // HTTP /api/site-recharge-rate integration using signed-in slot account and rotated token persistence
+  const { configDir } = fixture(t)
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const acctHash = createHash("sha256").update(JSON.stringify([relaySite, ACCOUNT])).digest("hex").slice(0, 24)
+  fs.writeFileSync(authFile, JSON.stringify({
+    [`native-sub2api-session#${acctHash}`]: {
+      type: "api",
+      key: "",
+      metadata: {
+        site: relaySite,
+        loginEmail: ACCOUNT,
+        accessToken: "stale-jwt",
+        refreshToken: "old-rt",
+        expiresAt: Date.now() - 60_000,
+        sub2apiSlot: "sub2api-pay",
+      },
+    },
+  }))
+
+  const originalFetch = globalThis.fetch
+  const accountSettings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-pay", name: "PayRelay", site: relaySite }],
+    async readKeys(auth) { return { auth, keys: [] } },
+    readRechargeRate: (target, opts) => readSiteRechargeRate(target, {
+      ...opts,
+      fetchImpl: async (url, init) => {
+        const pathname = new URL(url).pathname
+        if (pathname === "/api/v1/auth/refresh") {
+          return new Response(JSON.stringify({
+            code: 0,
+            data: { access_token: "fresh-jwt", refresh_token: "new-rt", expires_in: 3600 },
+          }), { status: 200, headers: { "content-type": "application/json" } })
+        }
+        if (pathname === "/api/v1/payment/checkout-info") {
+          assert.equal(init.headers.authorization, "Bearer fresh-jwt")
+          return new Response(JSON.stringify({
+            code: 0,
+            data: { balance_recharge_multiplier: 14.2857, currency: "CNY" },
+          }), { status: 200, headers: { "content-type": "application/json" } })
+        }
+        return new Response("{}", { status: 404 })
+      },
+    }),
+    nativeProtocol: () => "anthropic",
+    extractRawEmail: (auth) => auth.metadata.loginEmail,
+    formatAccountLabel: (email, site) => `${email} · ${site}`,
+    credentialsChanged: (a, b) => a?.metadata?.accessToken !== b?.metadata?.accessToken,
+    credentialUpdate: (base, updated) => ({ ...base, metadata: { ...base.metadata, ...updated.metadata } }),
+  })
+
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    ...accountSettings,
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  const unauth = await originalFetch(base + "site-recharge-rate", {
+    method: "POST",
+    headers: { Origin: "null" },
+    body: JSON.stringify({ site: relaySite, slot: "sub2api-pay" }),
+  })
+  assert.equal(unauth.status, 403)
+
+  const getRes = await originalFetch(base + "site-recharge-rate", {
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+  })
+  assert.equal(getRes.status, 405)
+
+  const badRes = await originalFetch(base + "site-recharge-rate", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ site: "http://remote.invalid" }),
+  })
+  assert.equal(badRes.status, 400)
+
+  const okRes = await originalFetch(base + "site-recharge-rate", {
+    method: "POST",
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+    body: JSON.stringify({ site: `${relaySite}/`, slot: "sub2api-pay" }),
+  })
+  assert.equal(okRes.status, 200)
+  assert.deepEqual(await okRes.json(), {
+    ok: true,
+    multiplier: 14.2857,
+    topUpRate: 0.07,
+    currency: "CNY",
+    source: "checkout-info",
+  })
+
+  const updatedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(updatedAuths[`native-sub2api-session#${acctHash}`].metadata.accessToken, "fresh-jwt")
+  assert.equal(updatedAuths[`native-sub2api-session#${acctHash}`].metadata.refreshToken, "new-rt")
 })

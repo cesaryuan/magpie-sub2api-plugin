@@ -72,6 +72,8 @@
       balanceRefreshTip: "账户余额 · 点击刷新",
       balanceExpiredTip: "登录会话已过期，请重新登录或删除账号",
       balanceRetryTip: "点击重试查询余额",
+      openKeysPageTip: "打开该站点的 API 密钥页面",
+      openKeysFailed: "无法自动打开浏览器，请手动访问：",
       accountsSaveFirst: "保存站点地址后即可查看或登录账号。",
       accountsConnecting: "正在连接本地账号服务…",
       accountsConnectBtn: "连接查看账号",
@@ -244,10 +246,15 @@
       edDefault: "默认",
       edPriceRate: "价格倍率",
       edPriceRatePh: "1，按官方价",
-      edPriceRateHint: "按官方价乘以此倍率统计费用，如 0.5 或 1.2。",
+      edPriceRateHint: "按官方价乘以此倍率统计费用；留空则自动读取站点分组倍率（分组写入供应商价格倍率，合并在未填充值折扣时按 Key 写入）。",
       edTopUpRate: "充值折扣",
       edTopUpRatePh: "例如 0.07（¥7 / $100）",
       edTopUpRateHint: "填写中转站 $1 的实际成本（如 ¥7 充 $100 填 0.07），Magpie 会自动读取 Sub2API 分组倍率并相乘计费。",
+      edTopUpReadBtn: "从站点读取",
+      edTopUpReading: "读取中…",
+      edTopUpReadTip: "尝试读取站点内置支付的充值倍率（balance_recharge_multiplier）换算填入；发卡或无此接口时请手动填写",
+      edTopUpReadOk: (mult, rate, cur) => `已读取站点充值倍率 ${mult}${cur ? ` (${cur})` : ""} → 换算每 $1 成本约 ${rate}（请按实际充值渠道核对后保存）。`,
+      edTopUpReadFailed: "未能从站点读取充值折扣，请手动填写。",
       edRateReadHours: "读取倍率间隔",
       edRateReadHoursPh: "6（小时，1–168）",
       edCountFree: "对我免费",
@@ -359,6 +366,8 @@
       balanceRefreshTip: "Account balance · Click to refresh",
       balanceExpiredTip: "Session expired; sign in again or remove account",
       balanceRetryTip: "Click to retry balance check",
+      openKeysPageTip: "Open this site's API Keys page",
+      openKeysFailed: "Unable to open browser automatically. Please visit: ",
       accountsSaveFirst: "Save the site URL to view or sign in accounts.",
       accountsConnecting: "Connecting to local account service…",
       accountsConnectBtn: "Connect to view accounts",
@@ -531,10 +540,15 @@
       edDefault: "Default",
       edPriceRate: "Price rate",
       edPriceRatePh: "1, official price",
-      edPriceRateHint: "Multiplies official list prices for usage cost calculation.",
+      edPriceRateHint: "Multiplies official list prices; leave empty to auto-fill from the relay's group rate multipliers.",
       edTopUpRate: "Top-up rate",
       edTopUpRatePh: "e.g. 0.07 (¥7 per $100)",
       edTopUpRateHint: "Cost per relay dollar; Magpie reads each Sub2API key's group rate and multiplies them.",
+      edTopUpReadBtn: "Read from site",
+      edTopUpReading: "Reading…",
+      edTopUpReadTip: "Probe the site's built-in payment settings for balance_recharge_multiplier; enter manually if unsupported",
+      edTopUpReadOk: (mult, rate, cur) => `Read site recharge multiplier ${mult}${cur ? ` (${cur})` : ""} → ~${rate} per $1 (verify against your actual top-up cost before saving).`,
+      edTopUpReadFailed: "Could not read top-up rate from this site; please enter manually.",
       edRateReadHours: "Read rates every",
       edRateReadHoursPh: "6 (hours, 1–168)",
       edCountFree: "Free for me",
@@ -1062,6 +1076,12 @@
     try { return new URL(check.normalized).host; } catch { return ""; }
   }
 
+  function siteKeysUrl(raw) {
+    const check = validateSiteUrl(raw);
+    if (!check.ok || !check.normalized) return "";
+    return `${check.normalized}/keys`;
+  }
+
   function monogramOf(title, host) {
     const clean = String(title || host || "S2").trim();
     const first = [...clean][0] || "S";
@@ -1104,6 +1124,7 @@
     validateSiteUrl,
     validateIconUrl,
     validateBrowserTokenJson,
+    siteKeysUrl,
     computeProviderIds,
     optionsToRows,
     rowsToOptions,
@@ -1466,6 +1487,30 @@
       if (!accountId && force) balancesRefreshingAll = false;
       render();
     }
+  }
+
+  async function openExternalKeysPage(e, keysUrl, normalizedSite) {
+    if (!keysUrl) return;
+    if (typeof window.magpie?.open === "function") {
+      e.preventDefault();
+      try {
+        await window.magpie.open(keysUrl);
+      } catch {
+        setNotice("err", t().openKeysFailed + keysUrl);
+      }
+      return;
+    }
+    if (isOnServiceOrigin() && normalizedSite && (isLoopback(location.hostname) || isDesktopWindow())) {
+      e.preventDefault();
+      try {
+        await serviceRequest("open-url", { site: normalizedSite }, { retries: 0 });
+      } catch (err) {
+        if (serviceState !== "expired") {
+          setNotice("err", t().openKeysFailed + keysUrl);
+        }
+      }
+    }
+    // Otherwise let native <a href target="_blank" rel="noopener noreferrer"> handle navigation.
   }
 
   async function loadServiceAccounts({ retries = 4 } = {}) {
@@ -2632,6 +2677,8 @@
       },
       headerRows: headersToPairs(eff("headers")),
       advOpen,
+      topUpReading: false,
+      topUpNote: null,
     };
     nativeModalError("");
     renderNativeModal();
@@ -2664,6 +2711,7 @@
     const resetSingleField = (field) => {
       state.touched.delete(field);
       delete state.draft[field];
+      if (field === "topUpRate") state.topUpNote = null;
       const inherited = base[field];
       if (field === "headers") state.headerRows = headersToPairs(inherited);
       else if (field === "extraBody") state.rawText.extraBody = formatExtraBody(inherited);
@@ -3023,22 +3071,82 @@
       hint: dict.edPriceRateHint,
       top: true,
     });
+    const topUpInput = makeInput({
+      value: state.rawText.topUpRate,
+      placeholder: dict.edTopUpRatePh,
+      cls: "ed-num",
+      inputMode: "decimal",
+      onInput: (v) => {
+        const prevOn = Number(state.rawText.topUpRate) > 0;
+        state.rawText.topUpRate = v;
+        state.touched.add("topUpRate");
+        state.topUpNote = null;
+        const nowOn = Number(v.trim()) > 0;
+        if (prevOn !== nowOn) renderNativeModal();
+      },
+    });
+    const rowIdx = isSite ? rows.findIndex((r) => r._key === state.rowKey) : -1;
+    const targetRow = rowIdx >= 0 ? rows[rowIdx] : null;
+    const targetSiteUrl = targetRow ? (validateSiteUrl(targetRow.site).normalized || "") : "";
+    const targetSlotId = rowIdx >= 0 ? computeProviderIds(rows)[rowIdx] : "";
+    let topUpControl = topUpInput;
+    if (isSite && isOnServiceOrigin() && targetSiteUrl) {
+      const actionWrap = document.createElement("div");
+      actionWrap.className = "ed-inline-action";
+      const btnReadTopUp = document.createElement("button");
+      btnReadTopUp.type = "button";
+      btnReadTopUp.className = "btn btn-sm btn-subtle";
+      btnReadTopUp.textContent = state.topUpReading ? dict.edTopUpReading : dict.edTopUpReadBtn;
+      btnReadTopUp.title = dict.edTopUpReadTip;
+      btnReadTopUp.disabled = Boolean(state.topUpReading);
+      btnReadTopUp.addEventListener("click", async () => {
+        const modalRef = state;
+        modalRef.topUpReading = true;
+        modalRef.topUpNote = null;
+        renderNativeModal();
+        try {
+          const res = await serviceRequest("site-recharge-rate", { site: targetSiteUrl, slot: targetSlotId }, { retries: 0 });
+          if (nativeModal !== modalRef) return;
+          if (res?.ok && typeof res.topUpRate === "number" && res.topUpRate > 0) {
+            modalRef.rawText.topUpRate = String(res.topUpRate);
+            modalRef.touched.add("topUpRate");
+            modalRef.topUpNote = {
+              kind: "ok",
+              text: dict.edTopUpReadOk(res.multiplier, res.topUpRate, res.currency || ""),
+            };
+          } else {
+            modalRef.topUpNote = {
+              kind: "warn",
+              text: res?.message || dict.edTopUpReadFailed,
+            };
+          }
+        } catch (err) {
+          if (nativeModal !== modalRef) return;
+          modalRef.topUpNote = {
+            kind: "warn",
+            text: String(err?.message || dict.edTopUpReadFailed),
+          };
+        } finally {
+          if (nativeModal === modalRef) {
+            modalRef.topUpReading = false;
+            renderNativeModal();
+          }
+        }
+      });
+      actionWrap.append(topUpInput, btnReadTopUp);
+      topUpControl = actionWrap;
+    }
+    const topUpControls = [topUpControl];
+    if (state.topUpNote?.text) {
+      const noteEl = document.createElement("p");
+      noteEl.className = "ed-inline-note " + (state.topUpNote.kind === "ok" ? "is-ok" : "is-warn");
+      noteEl.textContent = state.topUpNote.text;
+      topUpControls.push(noteEl);
+    }
     addRow(advGrid, {
       label: dict.edTopUpRate,
       fields: ["topUpRate"],
-      control: makeInput({
-        value: state.rawText.topUpRate,
-        placeholder: dict.edTopUpRatePh,
-        cls: "ed-num",
-        inputMode: "decimal",
-        onInput: (v) => {
-          const prevOn = Number(state.rawText.topUpRate) > 0;
-          state.rawText.topUpRate = v;
-          state.touched.add("topUpRate");
-          const nowOn = Number(v.trim()) > 0;
-          if (prevOn !== nowOn) renderNativeModal();
-        },
-      }),
+      control: topUpControls,
       hint: dict.edTopUpRateHint,
       top: true,
     });
@@ -3558,15 +3666,28 @@
         render();
       });
 
-      const trigger = document.createElement("button");
-      trigger.type = "button";
+      const trigger = document.createElement("div");
       trigger.className = "site-row-trigger";
+      trigger.setAttribute("role", "button");
+      trigger.tabIndex = 0;
       trigger.setAttribute("aria-expanded", String(!!row.open));
-      trigger.addEventListener("pointerdown", (e) => startRowDrag(e, trigger, item));
-      trigger.addEventListener("click", () => {
+      trigger.addEventListener("pointerdown", (e) => {
+        if (e.target?.closest?.("a")) return;
+        startRowDrag(e, trigger, item);
+      });
+      trigger.addEventListener("click", (e) => {
+        if (e.target?.closest?.("a")) return;
         if (trigger.dataset.dragged) return;
         row.open = !row.open;
         render();
+      });
+      trigger.addEventListener("keydown", (e) => {
+        if (e.target?.closest?.("a")) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          row.open = !row.open;
+          render();
+        }
       });
 
       const who = document.createElement("div");
@@ -3593,16 +3714,43 @@
         line1.append(disTag);
       }
 
-      const subParts = [];
-      if (host) subParts.push(host);
-      if (siteAccount) {
-        subParts.push(siteAccount.email || siteAccount.label.replace(/\s*·\s*[^·]+$/, "") || siteAccount.label);
-      } else if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
-        subParts.push(dict.notLoggedIn);
-      }
+      const accountSuffix = siteAccount
+        ? (siteAccount.email || siteAccount.label.replace(/\s*·\s*[^·]+$/, "") || siteAccount.label)
+        : (!row.isDraft && !siteUrlChanged && serviceState === "ready" ? dict.notLoggedIn : "");
       const subEl = document.createElement("div");
       subEl.className = "site-sub";
-      subEl.textContent = subParts.join(" · ") || dict.sitePlaceholder;
+      const renderSiteSub = () => {
+        const curCheck = validateSiteUrl(row.site);
+        const curNormalized = curCheck.ok ? curCheck.normalized : "";
+        const curHost = siteHostOf(row.site);
+        const curKeysUrl = siteKeysUrl(row.site);
+        const curSiteChanged = !row.isDraft && row._saved && normalizeRowSnapshot(row).site !== row._saved.site;
+        const suffix = curSiteChanged ? "" : accountSuffix;
+        subEl.replaceChildren();
+        if (curHost && curKeysUrl) {
+          const link = document.createElement("a");
+          link.className = "site-host-link";
+          link.href = curKeysUrl;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = curHost;
+          link.title = `${dict.openKeysPageTip} (${curKeysUrl})`;
+          link.addEventListener("pointerdown", (e) => {
+            e.stopPropagation();
+          });
+          link.addEventListener("click", (e) => {
+            e.stopPropagation();
+            void openExternalKeysPage(e, curKeysUrl, curNormalized);
+          });
+          subEl.append(link);
+          if (suffix) {
+            subEl.append(document.createTextNode(` · ${suffix}`));
+          }
+        } else {
+          subEl.textContent = [curHost, suffix].filter(Boolean).join(" · ") || dict.sitePlaceholder;
+        }
+      };
+      renderSiteSub();
 
       who.append(line1, subEl);
       trigger.append(who);
@@ -3779,12 +3927,9 @@
         item.classList.toggle("is-dirty", !row.isDraft && nowDirty);
         saveGroup.hidden = !nowDirty;
         const nextTitle = displayTitleOf(row);
-        const nextHost = siteHostOf(row.site);
         titleEl.textContent = nextTitle;
         idTag.textContent = computeProviderIds(rows)[index];
-        if (!siteAccount) {
-          subEl.textContent = nextHost || dict.sitePlaceholder;
-        }
+        renderSiteSub();
         if (showJson) {
           el.jsonPreview.textContent = JSON.stringify(previewOptionsJson(), null, 2);
         }
@@ -3987,6 +4132,8 @@
     const base = nativeBaseFor(nativeModal.scope);
     nativeModal.draft = {};
     nativeModal.touched.clear();
+    nativeModal.topUpReading = false;
+    nativeModal.topUpNote = null;
     nativeModal.headerRows = headersToPairs(base.headers);
     const k = proxyKindOf(base.proxy);
     nativeModal.rawText = {

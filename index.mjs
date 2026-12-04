@@ -4,7 +4,7 @@ import path from "node:path"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey, geminiBase,
   isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
-  readAvailableGroups, readKeyList, request, savedApiKeys, savedKeyRecords, usageOnce,
+  readAvailableGroups, readKeyList, readSiteRechargeRate, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
 import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
@@ -1702,6 +1702,7 @@ async function nativeSettings(input, options, slots) {
     globalNativeDefaults,
     fetchNativeModels,
     readUsage: (auth, opts) => usageOnce(auth, opts),
+    readRechargeRate: (target, opts) => readSiteRechargeRate(target, opts),
     siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
     readCachedSiteMeta: (site) => readCachedSiteMeta(input.directory, site),
     /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */

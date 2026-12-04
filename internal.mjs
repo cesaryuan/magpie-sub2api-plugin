@@ -3,9 +3,11 @@ export const ID = 'sub2api';
 const LOGIN_PATH = '/api/v1/auth/login', REFRESH_PATH = '/api/v1/auth/refresh', ME_PATH = '/api/v1/auth/me';
 const CHECKIN_STATUS_PATH = '/api/v1/redeem/checkin/status', CHECKIN_PATH = '/api/v1/redeem/checkin';
 const KEYS_PATH = '/api/v1/keys', GROUPS_PATH = '/api/v1/groups/available';
+const PAYMENT_CHECKOUT_INFO_PATH = '/api/v1/payment/checkout-info', PAYMENT_CONFIG_PATH = '/api/v1/payment/config';
+const PUBLIC_SETTINGS_PATH = '/api/v1/settings/public';
 const CRED_FIELDS = ['site', 'email', 'username', 'password', 'accessToken', 'refreshToken', 'expiresAt'];
 const DEFAULT_TIMEOUT = 10_000, CHECKIN_BUDGET = 24_000, USAGE_BUDGET = 24_000, KEYS_BUDGET = 20_000;
-const GROUPS_BUDGET = 15_000, MUTATION_BUDGET = 20_000;
+const GROUPS_BUDGET = 15_000, MUTATION_BUDGET = 20_000, PAYMENT_BUDGET = 10_000;
 const MAX_BODY = 2 * 1024 * 1024, KEYS_PAGE_SIZE = 100, KEYS_MAX_PAGES = 10;
 export const MAX_SAVED_KEYS = 32;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -1004,6 +1006,120 @@ export async function usageOnce(auth, opts = {}) {
   const user = [data.username, data.email, authField(auth, 'loginEmail'), authField(auth, 'email')].find(nonEmpty);
   if (!user) return { error: 'The account identity is unavailable.', windows: [] };
   return { user, balance: `$${balance.toFixed(2)}`, windows: [] };
+}
+
+export function parsePaymentRechargeRate(data) {
+  if (!isObject(data)) return { ok: false, reason: 'missing_multiplier' };
+  const containers = [data, data.config, data.payment, data.settings].filter(isObject);
+  const disabled = containers.some((c) => c.enabled === false || c.payment_enabled === false || c.recharge_enabled === false);
+  let currency = '';
+  for (const c of containers) {
+    for (const key of ['currency', 'default_currency', 'payment_currency', 'fiat_currency']) {
+      const val = typeof c[key] === 'string' ? c[key].trim().toUpperCase() : '';
+      if (/^[A-Z]{3,5}$/.test(val)) {
+        currency = val;
+        break;
+      }
+    }
+    if (currency) break;
+  }
+  for (const c of containers) {
+    for (const key of ['balance_recharge_multiplier', 'balanceRechargeMultiplier', 'recharge_multiplier', 'rechargeMultiplier']) {
+      const raw = c[key];
+      const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : NaN;
+      if (!Number.isFinite(n) || n <= 0 || n > 1_000_000) continue;
+      const topUpRate = Number((1 / n).toFixed(4));
+      const multiplier = Number(n.toFixed(6));
+      if (!(topUpRate > 0 && topUpRate <= 1000)) {
+        return { ok: false, reason: 'out_of_range', multiplier };
+      }
+      return {
+        ok: true,
+        multiplier,
+        topUpRate,
+        ...(currency ? { currency } : {}),
+      };
+    }
+  }
+  return { ok: false, reason: disabled ? 'payment_disabled' : 'missing_multiplier' };
+}
+
+export async function readSiteRechargeRate(siteOrAuth, opts = {}) {
+  const signal = withBudget(opts.signal, PAYMENT_BUDGET);
+  const scoped = { ...opts, signal };
+  let sawDisabled = false;
+  let sawAuthExpired = false;
+  let sawAuthRequired = false;
+  let sawOutOfRange = false;
+  let sawNetworkError = false;
+
+  const tryEndpoint = async (runner, source) => {
+    try {
+      const data = await runner();
+      const parsed = parsePaymentRechargeRate(data);
+      if (parsed.ok) return { ...parsed, source };
+      if (parsed.reason === 'payment_disabled') sawDisabled = true;
+      else if (parsed.reason === 'out_of_range') sawOutOfRange = true;
+      return null;
+    } catch (error) {
+      if (expiredSession(error)) {
+        sawAuthExpired = true;
+      } else if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.reason === 'forbidden')) {
+        sawAuthRequired = true;
+      } else if (error instanceof ApiError && (error.status === 404 || error.status === 405 || error.reason === 'unsupported' || error.code === 'invalid_response')) {
+        // Unsupported or unpopulated endpoint — try next candidate
+      } else {
+        sawNetworkError = true;
+      }
+      return null;
+    }
+  };
+
+  if (isObject(siteOrAuth)) {
+    let current = siteOrAuth;
+    const creds = credentials(current);
+    const site = normalizeSite(creds.site);
+    const hitCheckout = await tryEndpoint(async () => {
+      const res = await authenticatedRequest(current, PAYMENT_CHECKOUT_INFO_PATH, scoped);
+      current = res.auth;
+      return res.data;
+    }, 'checkout-info');
+    if (hitCheckout) return hitCheckout;
+
+    const hitConfig = await tryEndpoint(async () => {
+      const res = await authenticatedRequest(current, PAYMENT_CONFIG_PATH, scoped);
+      current = res.auth;
+      return res.data;
+    }, 'payment-config');
+    if (hitConfig) return hitConfig;
+
+    const hitPublic = await tryEndpoint(() => request(site, PUBLIC_SETTINGS_PATH, scoped), 'public-settings');
+    if (hitPublic) return hitPublic;
+  } else {
+    const site = normalizeSite(siteOrAuth);
+    const hitConfig = await tryEndpoint(() => request(site, PAYMENT_CONFIG_PATH, scoped), 'payment-config');
+    if (hitConfig) return hitConfig;
+
+    const hitPublic = await tryEndpoint(() => request(site, PUBLIC_SETTINGS_PATH, scoped), 'public-settings');
+    if (hitPublic) return hitPublic;
+  }
+
+  if (sawDisabled) {
+    return { ok: false, reason: 'payment_disabled', message: '该站点未启用在线支付，请手动填写充值折扣。' };
+  }
+  if (sawAuthExpired) {
+    return { ok: false, reason: 'sign_in_expired', message: '站点登录会话已过期，请重新登录后读取或手动填写充值折扣。' };
+  }
+  if (sawAuthRequired) {
+    return { ok: false, reason: 'sign_in_required', message: '请先登录该站点账号以读取内置支付配置，或手动填写充值折扣。' };
+  }
+  if (sawOutOfRange) {
+    return { ok: false, reason: 'out_of_range', message: '站点返回的充值倍率超出支持范围（0–1000），请手动填写充值折扣。' };
+  }
+  if (sawNetworkError) {
+    return { ok: false, reason: 'network_error', message: '无法连接站点读取充值配置，请检查网络或手动填写。' };
+  }
+  return { ok: false, reason: 'unsupported', message: '站点未开放充值倍率配置接口（可能使用发卡或旧版本），请手动填写。' };
 }
 export function accountInfo(auth, name) {
   const creds = credentials(auth);
