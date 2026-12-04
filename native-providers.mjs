@@ -286,6 +286,15 @@ export function existingNativeModes(configDir, site, identity) {
   return [...new Set([...records.values()].map((record) => record.mode))]
 }
 
+/** Return the current Magpie provider IDs of active (non-disabled) native cards for this account. */
+export function existingNativeProviderIds(configDir, site, identity) {
+  const { data } = providerSnapshot(providerFile(configDir))
+  const { records } = nativeRecords(data, site, identity)
+  return [...records.values()]
+    .filter(({ provider }) => provider && !provider.off && !provider.hidden && (provider.key || provider.keys?.length))
+    .map(({ provider }) => provider.id)
+}
+
 /** Ensure the preview is still current before any credentials are changed. */
 export function verifyNativePlan(configDir, { file, bytes }) {
   if (providerFile(configDir) !== file) throw new Error("供应商配置路径已变更，请重新预览")

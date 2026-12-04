@@ -116,6 +116,7 @@ body {
 /* ---- Buttons ---- */
 
 .btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -549,7 +550,7 @@ body {
   transition: background-color 110ms ease, color 110ms ease, box-shadow 110ms ease;
 }
 
-.seg-btn[data-tip]::after {
+:is(.seg-btn, .btn)[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
   bottom: calc(100% + 7px);
@@ -574,7 +575,7 @@ body {
   z-index: 40;
 }
 
-.seg-btn[data-tip]::before {
+:is(.seg-btn, .btn)[data-tip]::before {
   content: "";
   position: absolute;
   bottom: calc(100% + 3px);
@@ -588,14 +589,14 @@ body {
   z-index: 41;
 }
 
-.seg-btn[data-tip]:hover::after,
-.seg-btn[data-tip]:focus-visible::after {
+:is(.seg-btn, .btn)[data-tip]:hover::after,
+:is(.seg-btn, .btn)[data-tip]:focus-visible::after {
   opacity: 1;
   transform: translateY(0);
 }
 
-.seg-btn[data-tip]:hover::before,
-.seg-btn[data-tip]:focus-visible::before {
+:is(.seg-btn, .btn)[data-tip]:hover::before,
+:is(.seg-btn, .btn)[data-tip]:focus-visible::before {
   opacity: 1;
 }
 

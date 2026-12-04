@@ -84,7 +84,9 @@
       currentModePrefix: "当前：",
       pruneLabel: "删除无可用 Key 的原生供应商",
       actionSwitch: "切换模式",
+      actionSwitchTip: "预览并切换该账号在 Magpie 中的供应商模式",
       actionSync: "同步 Key",
+      actionSyncTip: "从站点重新拉取最新 API Key 与分组，对比并同步到当前供应商",
       actionLoginPreview: "登录并预览",
       planning: "正在读取站点 Key 并计算变更…",
       applying: "正在应用变更…",
@@ -186,7 +188,9 @@
       currentModePrefix: "Current: ",
       pruneLabel: "Delete native providers without usable keys",
       actionSwitch: "Switch",
+      actionSwitchTip: "Preview and switch this account's provider mode in Magpie",
       actionSync: "Sync keys",
+      actionSyncTip: "Fetch the latest API keys and groups from the site and sync changes into Magpie",
       actionLoginPreview: "Sign in & preview",
       planning: "Reading keys and preparing preview…",
       applying: "Applying changes…",
@@ -1108,7 +1112,9 @@
     actionBtn.type = "button";
     actionBtn.className = "btn btn-sm " + (isSwitching ? "btn-primary" : "btn-subtle");
     actionBtn.textContent = isSwitching ? dict.actionSwitch : dict.actionSync;
-    actionBtn.title = modeHint(draft.mode, dict);
+    const actionTip = isSwitching ? dict.actionSwitchTip : dict.actionSyncTip;
+    actionBtn.dataset.tip = actionTip;
+    actionBtn.title = actionTip;
     actionBtn.disabled = busy;
     actionBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1582,7 +1588,14 @@
         right.append(btnConn);
       }
 
-      if (!row.isDraft && activeProviders.has(providerId)) {
+      const isPluginActive = activeProviders.has(providerId) || activeProviders.has(`${providerId}-plugin`);
+      const isNativeActive = siteAccounts.some((acc) => {
+        if (Array.isArray(acc.nativeIds) && acc.nativeIds.length) {
+          return acc.nativeIds.some((id) => activeProviders.has(id)) || activeProviders.size === 0;
+        }
+        return Array.isArray(acc.modes) && acc.modes.some((m) => m === "group" || m === "site");
+      });
+      if (!row.isDraft && (isPluginActive || isNativeActive)) {
         const dot = document.createElement("span");
         dot.className = "status-dot";
         dot.textContent = dict.active;

@@ -4,7 +4,7 @@ import path from "node:path"
 import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
 import { cleanSiteName, compactPersistedIcon, validateIconValue } from "./icon.mjs"
 import {
-  applyNativeProviders, existingNativeModes, planNativeProviders, restoreNativeProviders, verifyNativePlan,
+  applyNativeProviders, existingNativeModes, existingNativeProviderIds, planNativeProviders, restoreNativeProviders, verifyNativePlan,
 } from "./native-providers.mjs"
 
 const ARCHIVE = "native-sub2api-session#"
@@ -98,10 +98,11 @@ export function createAccountSettings({
         const { site, email, entries } = account
         const session = entries.find((entry) => entry.configured) || entries[0]
         const modes = existingNativeModes(dir, site, email.toLowerCase())
+        const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase())
         if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
         const remembered = meta(session.auth, "sub2apiMode")
         return {
-          id, site, modes, mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
+          id, site, modes, nativeIds, mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
           label: formatAccountLabel(email, site, cleanSiteName(meta(session.auth, "siteName"))),
         }
       }),

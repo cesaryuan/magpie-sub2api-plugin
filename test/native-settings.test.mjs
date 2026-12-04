@@ -161,8 +161,11 @@ test("switching a shared plugin login rolls back when removing the old login fai
   const saved = JSON.parse(fs.readFileSync(authFile))
   assert.equal(saved.sub2api, undefined)
   assert.deepEqual(saved["sub2api#other"], other)
-  assert.equal(settings.list().accounts.find((entry) => entry.id === account.id).mode, "group")
+  const listed = settings.list().accounts.find((entry) => entry.id === account.id)
+  assert.equal(listed.mode, "group")
+  assert.equal(listed.nativeIds.length, 1)
   const providers = JSON.parse(fs.readFileSync(file)).providers
   assert.deepEqual(providers.find((provider) => provider.id === "sub2api").models, ["configured"])
   assert.equal(providers.find((provider) => provider.anthropic === SITE).key, GROUP_ONE.key)
+  assert.equal(listed.nativeIds[0], providers.find((provider) => provider.anthropic === SITE).id)
 })
