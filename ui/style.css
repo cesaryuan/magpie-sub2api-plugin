@@ -226,7 +226,7 @@ body {
 
 .grid-main {
   display: grid;
-  grid-template-columns: minmax(170px, 1fr) minmax(240px, 1.5fr);
+  grid-template-columns: minmax(240px, 1.5fr) minmax(170px, 1fr);
   gap: 10px 12px;
 }
 

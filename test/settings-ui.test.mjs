@@ -88,19 +88,19 @@ test('ui/app.js helpers align provider IDs with index.mjs and round-trip options
   // Empty list resets cleanly to {}
   assert.deepEqual(structuredClone(ui.rowsToOptions([])), {});
 
-  // Validation rejects /v1 suffix, non-HTTPS remote URLs, bad icons, and empty rows
+  // Validation requires site URL, allows blank name (auto-fetched), and rejects /v1, HTTP remote, and bad icons
   const badCheck = structuredClone(ui.validateRows(
     [
-      { name: '', site: '' },
-      { name: 'Bad URL', site: 'https://example.com/v1' },
-      { name: 'HTTP Remote', site: 'http://example.com' },
-      { name: 'Bad Icon', site: 'https://ok.example.com', icon: 'http://insecure.example.com/a.png' },
-      { name: 'Local OK', site: 'http://localhost:3000', icon: 'data:image/png;base64,AAAA' },
+      { name: 'No Site', site: '' },
+      { name: '', site: 'https://example.com/v1' },
+      { name: '', site: 'http://example.com' },
+      { name: '', site: 'https://ok.example.com', icon: 'http://insecure.example.com/a.png' },
+      { name: '', site: 'http://localhost:3000', icon: 'data:image/png;base64,AAAA' },
     ],
-    { errNeedOne: 'need-one', errUrl: 'bad-url', errIcon: 'bad-icon' },
+    { errSiteRequired: 'site-required', errUrl: 'bad-url', errIcon: 'bad-icon' },
   ));
   assert.equal(badCheck.ok, false);
-  assert.equal(badCheck.errors[0].name, 'need-one');
+  assert.equal(badCheck.errors[0].site, 'site-required');
   assert.equal(badCheck.errors[1].site, 'bad-url');
   assert.equal(badCheck.errors[2].site, 'bad-url');
   assert.equal(badCheck.errors[3].icon, 'bad-icon');

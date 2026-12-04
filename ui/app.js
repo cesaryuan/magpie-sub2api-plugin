@@ -21,16 +21,17 @@
       dirty: "有未保存的修改",
       emptyText: "当前使用默认的单个 Sub2API 供应商。点击下方按钮可自定义名称或添加多个独立中转站。",
       emptyBtn: "+ 添加第一个站点",
-      nameLabel: "显示名称",
-      namePlaceholder: "例如 CodeKey / 码愿 WishToApp",
-      siteLabel: "站点地址（可选，固定后登录免填）",
+      nameLabel: "显示名称（可选）",
+      namePlaceholder: "留空则保存后自动从站点获取",
+      nameAutoPlaceholder: (n) => `自动获取：${n}`,
+      siteLabel: "站点地址 *",
       sitePlaceholder: "https://sub2api.example.com",
       idLabel: "自定义 ID（留空自动生成）",
-      idPlaceholder: "例如 codekey 或 sub2api",
+      idPlaceholder: "留空自动生成，或填 sub2api",
       iconLabel: "自定义图标 URL（留空自动获取）",
       iconPlaceholder: "https://example.com/logo.png",
       reuseDefault: "复用默认 sub2api 账号（免重新登录）",
-      autoIcon: "自动获取站点图标与名称",
+      autoIcon: "自动获取站点名称与图标",
       advShow: "高级选项",
       advHide: "收起高级选项",
       up: "上移",
@@ -40,9 +41,9 @@
       active: "已注册",
       count: (n) => `已配置 ${n} / ${MAX_SITES} 个站点`,
       countDefault: "默认模式：1 个 Sub2API 供应商",
+      errSiteRequired: "请填写站点地址",
       errUrl: "请输入有效的 HTTPS 根地址（本机测试支持 HTTP），不要包含 /v1 或 /api/v1",
       errIcon: "图标需为 https:// 链接或 data:image/ 地址",
-      errNeedOne: "名称和站点地址至少填写一项",
       errFixBeforeSave: "请先修正标红的输入项再保存。",
       errMax: `最多支持配置 ${MAX_SITES} 个独立站点。`,
       errRateLimit: "保存过于频繁，请 1 秒后再试。",
@@ -63,16 +64,17 @@
       dirty: "Unsaved changes",
       emptyText: "Using the single default Sub2API provider. Add sites below to customize names or split relays into separate providers.",
       emptyBtn: "+ Add first site",
-      nameLabel: "Display name",
-      namePlaceholder: "e.g. CodeKey",
-      siteLabel: "Site URL (optional, skips URL prompt at sign-in)",
+      nameLabel: "Display name (optional)",
+      namePlaceholder: "Leave blank to auto-fetch from site",
+      nameAutoPlaceholder: (n) => `Auto-fetched: ${n}`,
+      siteLabel: "Site URL *",
       sitePlaceholder: "https://sub2api.example.com",
       idLabel: "Custom ID (optional, auto-generated)",
-      idPlaceholder: "e.g. codekey or sub2api",
+      idPlaceholder: "Auto-generated, or sub2api",
       iconLabel: "Custom icon URL (optional, auto-fetched)",
       iconPlaceholder: "https://example.com/logo.png",
       reuseDefault: "Reuse default sub2api account (no re-login needed)",
-      autoIcon: "Auto-fetch site icon and title",
+      autoIcon: "Auto-fetch site title and icon",
       advShow: "Advanced",
       advHide: "Hide advanced",
       up: "Move up",
@@ -82,9 +84,9 @@
       active: "Active",
       count: (n) => `${n} / ${MAX_SITES} sites configured`,
       countDefault: "Default mode: 1 Sub2API provider",
+      errSiteRequired: "Site URL is required",
       errUrl: "Enter a valid HTTPS root URL (HTTP allowed for localhost) without /v1 or /api/v1",
       errIcon: "Icon must be an https:// URL or data:image/ URI",
-      errNeedOne: "Enter a display name or a site URL",
       errFixBeforeSave: "Fix the highlighted fields before saving.",
       errMax: `At most ${MAX_SITES} sites are supported.`,
       errRateLimit: "Please wait a second before saving again.",
@@ -223,13 +225,11 @@
     const errors = rows.map(() => ({}));
     let hasError = false;
     rows.forEach((row, idx) => {
-      const name = String(row.name || "").trim();
       const site = String(row.site || "").trim();
-      if (!name && !site) {
-        errors[idx].name = t.errNeedOne;
+      if (!site) {
+        errors[idx].site = t.errSiteRequired;
         hasError = true;
-      }
-      if (site && !validateSiteUrl(site).ok) {
+      } else if (!validateSiteUrl(site).ok) {
         errors[idx].site = t.errUrl;
         hasError = true;
       }
@@ -239,6 +239,12 @@
       }
     });
     return { ok: !hasError, errors };
+  }
+
+  function siteHostOf(raw) {
+    const check = validateSiteUrl(raw);
+    if (!check.ok || !check.normalized) return "";
+    try { return new URL(check.normalized).host; } catch { return ""; }
   }
 
   // Expose pure helpers for Node unit tests
@@ -258,7 +264,7 @@
   let baseline = "";
   let saving = false;
   let showJson = false;
-  let activeProviders = new Set();
+  let activeProviders = new Map();
   let lastErrors = [];
 
   const el = {
@@ -363,9 +369,11 @@
 
       const meta = document.createElement("div");
       meta.className = "site-meta";
+      const fetchedName = activeProviders.get(providerId) || "";
+      const rowDisplayTitle = (r) => r.name.trim() || fetchedName || siteHostOf(r.site) || dict.unnamed;
       const title = document.createElement("span");
       title.className = "site-title";
-      title.textContent = row.name.trim() || dict.unnamed;
+      title.textContent = rowDisplayTitle(row);
       const idBadge = document.createElement("span");
       idBadge.className = "badge";
       idBadge.textContent = providerId;
@@ -409,19 +417,6 @@
       mainGrid.className = "grid-main";
       mainGrid.append(
         createField({
-          label: dict.nameLabel,
-          value: row.name,
-          placeholder: dict.namePlaceholder,
-          error: rowErr.name,
-          onInput: (val) => {
-            row.name = val;
-            if (lastErrors[index]?.name) { lastErrors[index].name = ""; render(); return; }
-            title.textContent = val.trim() || dict.unnamed;
-            idBadge.textContent = computeProviderIds(rows)[index];
-            updateChrome();
-          },
-        }),
-        createField({
           label: dict.siteLabel,
           value: row.site,
           placeholder: dict.sitePlaceholder,
@@ -430,6 +425,20 @@
           onInput: (val) => {
             row.site = val;
             if (lastErrors[index]?.site) { lastErrors[index].site = ""; render(); return; }
+            title.textContent = rowDisplayTitle(row);
+            idBadge.textContent = computeProviderIds(rows)[index];
+            updateChrome();
+          },
+        }),
+        createField({
+          label: dict.nameLabel,
+          value: row.name,
+          placeholder: fetchedName ? dict.nameAutoPlaceholder(fetchedName) : dict.namePlaceholder,
+          error: rowErr.name,
+          onInput: (val) => {
+            row.name = val;
+            if (lastErrors[index]?.name) { lastErrors[index].name = ""; render(); return; }
+            title.textContent = rowDisplayTitle(row);
             idBadge.textContent = computeProviderIds(rows)[index];
             updateChrome();
           },
@@ -583,11 +592,13 @@
       lastErrors = [];
       setNotice("ok", dict.saved);
       await refreshActiveProviders();
-      setTimeout(() => {
-        if (window.magpie?.visible !== false) {
-          refreshActiveProviders().then(() => render());
-        }
-      }, 1500);
+      for (const delay of [1500, 3500]) {
+        setTimeout(() => {
+          if (window.magpie?.visible !== false) {
+            refreshActiveProviders().then(() => render());
+          }
+        }, delay);
+      }
     } catch (err) {
       const msg = String(err?.message || err || "");
       if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
@@ -602,7 +613,11 @@
     try {
       const list = await window.magpie.read("providers:list");
       if (Array.isArray(list)) {
-        activeProviders = new Set(list.map((p) => p && p.id).filter(Boolean));
+        activeProviders = new Map(
+          list
+            .filter((p) => p && typeof p.id === "string" && p.id)
+            .map((p) => [p.id, typeof p.name === "string" ? p.name : ""]),
+        );
       }
     } catch {}
   }

@@ -68,7 +68,8 @@ test('resolveProviderSlots supports flat parallel sites array, default sub2api r
   assert.deepEqual(fallback.map((s) => s.id), ['sub2api']);
 });
 
-test('flat sites array creates independent named providers with pinned sites and isolated auth persistence', async () => {
+test('flat sites array creates independent named providers, auto-fetches omitted display names, and isolates auth persistence', async () => {
+  pluginModule._internal.clearSiteMetaCache();
   const saves = [];
   const input = {
     magpie: true,
@@ -76,40 +77,16 @@ test('flat sites array creates independent named providers with pinned sites and
   };
   const options = {
     sites: [
-      { id: 'sub2api', name: '主站 RelayCore', site: 'https://relaycore.example.test' },
-      { id: 'codekey', name: 'CodeKey', site: SITE_A, icon: 'https://codekey.example.test/logo.png' },
-      { id: 'wishtoapp', name: '码愿 WishToApp', site: SITE_B },
+      { id: 'sub2api', name: '主站 A', site: 'https://primary.example.test' },
+      { id: 'site-a', name: 'Site A', site: SITE_A, icon: 'https://site-a.example.test/logo.png' },
+      { id: 'site-b', site: SITE_B },
     ],
   };
 
-  const mainHooks = await pluginModule.default(input, options);
-  const slot1 = await pluginModule.Sub2APISite1(input, options);
-  const slot2 = await pluginModule.Sub2APISite2(input, options);
-  const slot3 = await pluginModule.Sub2APISite3(input, options);
-
-  assert.deepEqual(slot3, {});
-
-  const cfg = { provider: {} };
-  mainHooks.config(cfg);
-  slot1.config(cfg);
-  slot2.config(cfg);
-  assert.equal(cfg.provider.sub2api.name, '主站 RelayCore');
-  assert.equal(cfg.provider['sub2api-codekey'].name, 'CodeKey');
-  assert.equal(cfg.provider['sub2api-wishtoapp'].name, '码愿 WishToApp');
-
-  assert.equal(slot1.auth.provider, 'sub2api-codekey');
-  assert.equal(slot1.provider.id, 'sub2api-codekey');
-  assert.equal(slot1.auth.icon, 'https://codekey.example.test/logo.png');
-  assert.equal(slot2.auth.provider, 'sub2api-wishtoapp');
-  assert.equal(slot2.provider.id, 'sub2api-wishtoapp');
-
-  // Pinned site skips the 'site' prompt on both auth methods
-  assert.deepEqual(slot1.auth.methods[0].prompts.map((p) => p.key), ['email', 'password', 'operation', 'protocol']);
-  assert.deepEqual(slot1.auth.methods[1].prompts.map((p) => p.key), ['token', 'operation', 'protocol']);
-  assert.equal((await slot1.auth.methods[1].ask({})).key, 'token');
-
   const jwt = makeJwt();
   const q = mockFetch((url) => {
+    if (url === 'https://primary.example.test/api/v1/settings/public') return envelope({ site_name: 'Primary', site_logo: '' });
+    if (url === 'https://primary.example.test/' || url === 'https://primary.example.test/favicon.ico') return new Response('', { status: 404 });
     if (url === `${SITE_A}/api/v1/auth/me`) return envelope({ id: 1, email: EMAIL, balance: 5 });
     if (url.startsWith(`${SITE_A}/api/v1/keys`)) {
       return envelope({
@@ -117,7 +94,7 @@ test('flat sites array creates independent named providers with pinned sites and
         total: 1, page: 1, page_size: 100, pages: 1,
       });
     }
-    if (url === `${SITE_A}/api/v1/settings/public`) return envelope({ site_name: 'CodeKey', site_logo: '' });
+    if (url === `${SITE_A}/api/v1/settings/public`) return envelope({ site_name: 'Site A', site_logo: '' });
     if (url === `${SITE_A}/` || url === `${SITE_A}/favicon.ico`) return new Response('', { status: 404 });
     if (url === `${SITE_B}/api/v1/auth/me`) return envelope({ id: 2, email: EMAIL, balance: 8 });
     if (url.startsWith(`${SITE_B}/api/v1/keys`)) {
@@ -131,8 +108,8 @@ test('flat sites array creates independent named providers with pinned sites and
         status: 200, headers: { 'content-type': 'application/json' },
       });
     }
-    if (url === `${SITE_B}/api/v1/settings/public`) return envelope({ site_name: '码愿 WishToApp', site_logo: 'https://wishtoapp.example.test/brand.png' });
-    if (url === 'https://wishtoapp.example.test/brand.png') {
+    if (url === `${SITE_B}/api/v1/settings/public`) return envelope({ site_name: 'Auto Fetched Site B', site_logo: `${SITE_B}/brand.png` });
+    if (url === `${SITE_B}/brand.png`) {
       return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), {
         status: 200, headers: { 'content-type': 'image/png' },
       });
@@ -141,6 +118,34 @@ test('flat sites array creates independent named providers with pinned sites and
   });
 
   try {
+    const mainHooks = await pluginModule.default(input, options);
+    const slot1 = await pluginModule.Sub2APISite1(input, options);
+    const slot2 = await pluginModule.Sub2APISite2(input, options);
+    const slot3 = await pluginModule.Sub2APISite3(input, options);
+
+    assert.deepEqual(slot3, {});
+
+    const cfg = { provider: {} };
+    mainHooks.config(cfg);
+    slot1.config(cfg);
+    slot2.config(cfg);
+    assert.equal(cfg.provider.sub2api.name, '主站 A');
+    assert.equal(cfg.provider['sub2api-site-a'].name, 'Site A');
+    // Omitted name on site-b is automatically fetched from /api/v1/settings/public at load time!
+    assert.equal(cfg.provider['sub2api-site-b'].name, 'Auto Fetched Site B');
+    assert.ok(slot2.auth.icon.startsWith('data:image/png;base64,'));
+
+    assert.equal(slot1.auth.provider, 'sub2api-site-a');
+    assert.equal(slot1.provider.id, 'sub2api-site-a');
+    assert.equal(slot1.auth.icon, 'https://site-a.example.test/logo.png');
+    assert.equal(slot2.auth.provider, 'sub2api-site-b');
+    assert.equal(slot2.provider.id, 'sub2api-site-b');
+
+    // Pinned site skips the 'site' prompt on both auth methods
+    assert.deepEqual(slot1.auth.methods[0].prompts.map((p) => p.key), ['email', 'password', 'operation', 'protocol']);
+    assert.deepEqual(slot1.auth.methods[1].prompts.map((p) => p.key), ['token', 'operation', 'protocol']);
+    assert.equal((await slot1.auth.methods[1].ask({})).key, 'token');
+
     const res1 = await slot1.auth.methods[1].authorize({ token: jwt, operation: 'use', protocol: 'auto' });
     assert.equal(res1.type, 'success');
     assert.equal(res1.key, KEY_A);
@@ -152,7 +157,7 @@ test('flat sites array creates independent named providers with pinned sites and
     assert.equal(res2.metadata.site, SITE_B);
     assert.ok(slot2.auth.icon.startsWith('data:image/png;base64,'));
 
-    // Sync writes back to slot2's own provider ID ('sub2api-wishtoapp'), not 'sub2api'
+    // Sync writes back to slot2's own provider ID ('sub2api-site-b'), not 'sub2api'
     const staleAuth = {
       type: 'api',
       key: '',
@@ -160,7 +165,7 @@ test('flat sites array creates independent named providers with pinned sites and
     };
     const models = await slot2.provider.models({}, { auth: staleAuth });
     assert.ok(models['claude-sonnet-4-5']);
-    assert.ok(saves.some((s) => s.path?.id === 'sub2api-wishtoapp'));
+    assert.ok(saves.some((s) => s.path?.id === 'sub2api-site-b'));
     assert.ok(saves.every((s) => s.path?.id !== 'sub2api'));
   } finally {
     q.restore();

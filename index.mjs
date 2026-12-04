@@ -1057,7 +1057,7 @@ function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
   const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
   const icon = validateIconValue(entry.icon)
   const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
-  return { id, name, site, icon, autoIcon }
+  return { id, name, explicitName: Boolean(rawName), site, icon, autoIcon }
 }
 
 function resolveProviderSlots(options) {
@@ -1073,9 +1073,14 @@ function resolveProviderSlots(options) {
 
   if (hasTopOverride || rawSites.length === 0) {
     used.add(ID)
+    let topHost = ""
+    if (topSite) {
+      try { topHost = new URL(topSite).host } catch {}
+    }
     slots.push({
       id: ID,
-      name: cleanProviderName(topName, LABEL),
+      name: cleanProviderName(topName, topHost || LABEL),
+      explicitName: Boolean(topName),
       site: topSite,
       icon: topIcon,
       autoIcon: typeof opts.autoIcon === "boolean" ? opts.autoIcon : undefined,
@@ -1092,6 +1097,7 @@ function resolveProviderSlots(options) {
     slots.push({
       id: ID,
       name: LABEL,
+      explicitName: false,
       site: "",
       icon: "",
       autoIcon: typeof opts.autoIcon === "boolean" ? opts.autoIcon : undefined,
@@ -1104,9 +1110,10 @@ function normalizeSiteSlots(options) {
   return resolveProviderSlots(options).slice(1)
 }
 
-function createSub2APIProvider(input, options, slotConfig = null) {
+async function createSub2APIProvider(input, options, slotConfig = null) {
   const providerId = slotConfig?.id || ID
-  const providerName = cleanProviderName(slotConfig ? slotConfig.name : options?.name, LABEL)
+  const explicitName = slotConfig ? slotConfig.explicitName === true : Boolean(typeof options?.name === "string" && options.name.trim())
+  let providerName = cleanProviderName(slotConfig ? slotConfig.name : options?.name, LABEL)
   const pinnedSite = slotConfig ? slotConfig.site : normalizePinnedSite(options?.site)
   const explicitIcon = validateIconValue(slotConfig?.icon || options?.icon)
   const syncFlights = new Map()
@@ -1114,6 +1121,13 @@ function createSub2APIProvider(input, options, slotConfig = null) {
     ? slotConfig.autoIcon
     : autoSiteMetaEnabled(input, options)
   let discoveredIcon = explicitIcon || ""
+
+  if (pinnedSite && siteMetaAuto && (!explicitName || !explicitIcon)) {
+    const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(3_500) : undefined
+    const found = await ensureSiteMeta(pinnedSite, { signal: bootSignal, enabled: true })
+    if (!explicitName && found.siteName) providerName = cleanProviderName(found.siteName, providerName)
+    if (!explicitIcon && found.icon) discoveredIcon = found.icon
+  }
 
   const accountPrompts = pinnedSite ? PROMPTS.filter((prompt) => prompt.key !== "site") : PROMPTS
   const tokenPrompts = pinnedSite ? TOKEN_PROMPTS.filter((prompt) => prompt.key !== "site") : TOKEN_PROMPTS

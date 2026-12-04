@@ -8,7 +8,7 @@
 - 支持 HTTPS，HTTP 仅允许本机回环地址；反向代理的路径前缀也可保留。
 - 支持两种登录方式：
   1. **Sub2API 站点账号**：使用邮箱和密码直接登录；
-  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点（如 `codekey.ai`、`sub2api.wishtoapp.com`）——在浏览器完成登录后复制 `auth_token`（或含 `auth_token` / `refresh_token` 的 JSON）粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
+  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点——在浏览器完成登录后复制 `auth_token`（或含 `auth_token` / `refresh_token` 的 JSON）粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
 - 登录后，插件随 Magpie 的模型目录刷新同步站点新增、停用或删除的 Key，不用重新添加账号。
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
@@ -117,7 +117,7 @@ magpie plugin login sub2api
 默认情况下插件只注册一个名为 **Sub2API** 的供应商（所有站点账号都挂在它下面）。如果你有多个 Sub2API 中转站、希望在 Magpie 里分别显示成独立供应商卡片（各自有独立名称、独立站点图标、独立模型列表和路由），可以直接使用插件内置的图形化设置页：
 
 1. 在 Magpie 左侧边栏打开 **Sub2API 站点**（或进入 **设置 → 插件** 中的「Sub2API 站点设置」面板，也可在任意 Sub2API 供应商菜单里点击 **管理 Sub2API 站点**）。
-2. 点击 **+ 添加站点**，填写显示名称和站点地址（展开「高级选项」可自定义 ID、图标或勾选「复用默认 `sub2api` 账号」免重新登录）。
+2. 点击 **+ 添加站点**，填写**站点地址（必填）**；**显示名称可留空**，保存后插件会自动从站点获取网站名称与图标（也可手动填写自定义名称；展开「高级选项」可自定义 ID、图标或勾选「复用默认 `sub2api` 账号」免重新登录）。
 3. 点击 **保存配置**，Magpie 会自动写入配置并即时重载供应商，无需手动编辑 JSON。
 
 也可以在 **插件 → 选项** 或 `~/.config/magpie/plugins.json` 中手动填写等价 JSON：
@@ -125,20 +125,19 @@ magpie plugin login sub2api
 ```json
 {
   "sites": [
-    { "id": "sub2api", "name": "RelayCore", "site": "https://relaycore.cn" },
-    { "id": "codekey", "name": "CodeKey", "site": "https://codekey.ai" },
-    { "id": "wishtoapp", "name": "码愿 WishToApp", "site": "https://sub2api.wishtoapp.com" }
+    { "id": "sub2api", "site": "https://site-a.example.com" },
+    { "id": "site-b", "name": "中转站 B", "site": "https://site-b.example.com" }
   ]
 }
 ```
 
 配置说明：
 
-- `sites`（推荐，最多 17 个并列站点）：每个条目都会在 Magpie 中注册为独立的供应商卡片，支持 `id`、`name`、`site`、`icon`、`autoIcon`。
-  - `"id": "sub2api"` 会直接复用默认 `sub2api` 供应商 ID（已有登录账号无需重新登录）；其他 `id` 会规范化为 `sub2api-<id>`（如 `sub2api-codekey`、`sub2api-wishtoapp`）。
-  - `site` 为可选的固定站点地址，配置后登录时无需再手动输入网址。
-  - `icon` 可选，不填时自动从站点获取图标。
-- 如果只需要改默认单个供应商的名称/站点，也可以简写为 `{ "name": "RelayCore", "site": "https://relaycore.cn" }`。未配置任何选项时只注册默认的 **Sub2API** 供应商，不会产生多余条目。
+- `sites`（推荐，最多 17 个并列站点）：每个条目都会在 Magpie 中注册为独立的供应商卡片，支持 `site`（必填）、`name`（可选）、`id`（可选）、`icon`（可选）、`autoIcon`（可选）。
+  - `"id": "sub2api"` 会直接复用默认 `sub2api` 供应商 ID（已有登录账号无需重新登录）；其他 `id` 会规范化为 `sub2api-<id>`（如 `sub2api-site-b`）。
+  - `name` 留空时，插件加载会自动读取该站点的网站名（优先 `/api/v1/settings/public` 的 `site_name`，其次首页 `<title>`，失败回退域名）。
+  - `icon` 留空时自动从站点获取图标。
+- 如果只需要改默认单个供应商的名称/站点，也可以简写为 `{ "name": "我的中转站", "site": "https://site-a.example.com" }`。未配置任何选项时只注册默认的 **Sub2API** 供应商，不会产生多余条目。
 
 修改 `plugins.json` 后重启/重载 Magpie 生效。
 
