@@ -6,6 +6,7 @@ import {
 } from "./internal.mjs"
 import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
+import { syncNativeProviders } from "./native-providers.mjs"
 
 const LABEL = "Sub2API"
 const MAX_EXTRA_SITES = 16
@@ -33,6 +34,18 @@ const PROTOCOL_OPTIONS = [
 const PROTOCOLS = new Set(["auto", "responses", "messages", "chat"])
 const ROUTE_CACHE_LIMIT = 32
 const routeCache = new Map()
+const NATIVE_SYNC_ACTIONS = [
+  {
+    id: "sync-native-group",
+    label: "按分组同步为原生供应商",
+    confirm: "每个分组同步为一张 Magpie 原生供应商卡片。再次同步会用站点的可用 Key 更新这些卡片。",
+  },
+  {
+    id: "sync-native-site",
+    label: "按站点同步为原生供应商",
+    confirm: "将此账户的所有分组同步到同一张 Magpie 原生供应商卡片，并在再次同步时更新 Key。同名模型共用原生路由，需区分分组时请选按分组同步。",
+  },
+]
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const nonEmpty = (value) => typeof value === "string" && value.length > 0
@@ -61,6 +74,17 @@ function protocolNpm(choice, platform) {
 
 function protocolForAuth(auth) {
   return protocolNpm(protocolChoice(meta(auth, "protocol")), meta(auth, "apiPlatform"))
+}
+
+/** Map a site's key to a native Magpie protocol, honoring the sign-in override. */
+function nativeProtocol(auth, key) {
+  const choice = protocolChoice(meta(auth, "protocol"))
+  if (choice === "auto" && /gemini|google/i.test(key.platform ?? "")) return "gemini"
+  switch (protocolNpm(choice, key.platform)) {
+    case "@ai-sdk/anthropic": return "anthropic"
+    case "@ai-sdk/openai": return "responses"
+    default: return "chat"
+  }
 }
 
 function safeMessage(error) {
@@ -370,7 +394,8 @@ async function runPanelSync(auth, opts) {
   if (authSyncChanged(auth, updated)) {
     try { await opts.save?.(updated) } catch {}
   }
-  return { keys: effective, auth: updated, authoritative: true, selected }
+  // The native copy can use the whole verified list. The plugin model cache stays capped.
+  return { keys: effective, liveKeys: usable, auth: updated, authoritative: true, selected }
 }
 
 async function syncPanelKeys(auth, opts) {
@@ -1194,6 +1219,42 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
     try { await input?.client?.auth?.set?.({ path: { id: providerId }, body: updated }) } catch {}
   }
 
+  const nativeSync = input?.magpie?.cardActions === true && nonEmpty(input.directory)
+  /** Read a fresh key snapshot in this card's account scope before changing providers.json. */
+  async function syncNativeAccount(getAuth, _provider, { id, signal } = {}) {
+    if (!NATIVE_SYNC_ACTIONS.some((action) => action.id === id)) throw new Error("未知的供应商同步操作")
+    const auth = await getAuth()
+    const site = normalizeSite(meta(auth, "site") || pinnedSite)
+    const email = extractRawEmail(auth, site)
+    const identity = email.toLowerCase() || input.magpie.account?.(providerId) || providerId
+    const synced = await syncPanelKeys(auth, {
+      signal, save: persistAuth, flights: syncFlights, enrichGroups: true,
+    })
+    signal?.throwIfAborted()
+    if (!synced.authoritative) {
+      throw new Error("无法读取完整的 Sub2API Key 列表，请检查站点会话后重试")
+    }
+    const name = explicitName
+      ? providerName
+      : cleanSiteName(meta(synced.auth, "siteName")) || new URL(site).host
+    const result = syncNativeProviders({
+      configDir: input.directory,
+      site,
+      identity,
+      name,
+      icon: explicitIcon || discoveredIcon || meta(synced.auth, "siteIcon"),
+      keys: synced.liveKeys.map((key) => ({ ...key, protocol: nativeProtocol(synced.auth, key) })),
+      mode: id === "sync-native-group" ? "group" : "site",
+    })
+    const { created, updated, emptied } = result
+    const counts = `新增 ${created} 个，更新 ${updated} 个，清空失效 Key ${emptied} 个`
+    if (created || updated || emptied) {
+      try { await input.client?.app?.log?.({ body: { service: ID, level: "info", message: counts } }) } catch {}
+      return { message: `${counts}。可在 Magpie 的供应商页查看，首次使用可点获取模型。` }
+    }
+    return { message: "原生供应商已是最新状态" }
+  }
+
   return {
     config(config) {
       config.provider ??= {}
@@ -1287,8 +1348,17 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
-        return usageOnce(auth, { signal, save: persistAuth })
+        const result = await usageOnce(auth, { signal, save: persistAuth })
+        const site = meta(auth, "site") || pinnedSite
+        if (!nativeSync || !site || !hasPanelAuth(auth)) return result
+        // Magpie identifies a usage action by its displayed account name. Raw
+        // usernames can repeat across relays under the same plugin provider.
+        const email = extractRawEmail(auth, site) || result.user
+        const user = email ? formatAccountLabel(email, site, cleanSiteName(meta(auth, "siteName"))) : result.user
+        return { ...result, user, actions: NATIVE_SYNC_ACTIONS }
       },
+
+      ...(nativeSync ? { action: syncNativeAccount } : {}),
 
       async checkin(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()

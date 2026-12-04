@@ -8,6 +8,7 @@
     zh: {
       title: "Sub2API 站点设置",
       subtitle: "将多个 Sub2API 中转站配置为独立供应商，各自拥有名称、图标、模型列表与路由。",
+      nativeSyncHint: "要创建 Magpie 原生自定义供应商，请在「用量」页面打开已登录的 Sub2API 账号卡片，选择按站点或按分组同步。",
       add: "+ 添加站点",
       save: "保存配置",
       saving: "正在保存…",
@@ -51,6 +52,7 @@
     en: {
       title: "Sub2API Sites",
       subtitle: "Register multiple Sub2API relay sites as separate providers with their own names, icons, models, and routing.",
+      nativeSyncHint: "To create a native Magpie provider, open a signed-in Sub2API account card in Usage and sync by site or group.",
       add: "+ Add site",
       save: "Save changes",
       saving: "Saving…",
@@ -270,6 +272,7 @@
   const el = {
     title: document.getElementById("page-title"),
     subtitle: document.getElementById("page-subtitle"),
+    nativeSyncHint: document.getElementById("native-sync-hint"),
     btnAdd: document.getElementById("btn-add"),
     btnSave: document.getElementById("btn-save"),
     btnJson: document.getElementById("btn-json"),
@@ -298,6 +301,7 @@
     document.title = dict.title;
     el.title.textContent = dict.title;
     el.subtitle.textContent = dict.subtitle;
+    el.nativeSyncHint.textContent = dict.nativeSyncHint;
     el.btnAdd.textContent = dict.add;
     el.btnAdd.disabled = saving || rows.length >= MAX_SITES;
     el.btnSave.textContent = saving ? dict.saving : dict.save;
