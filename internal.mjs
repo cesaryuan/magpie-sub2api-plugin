@@ -110,7 +110,12 @@ const SERVER_REASONS = new Map([
 function classifyServerText(value) {
   if (typeof value !== 'string' || !value || value.length > 256) return undefined;
   const text = value.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  return SERVER_REASONS.get(text);
+  const exact = SERVER_REASONS.get(text);
+  if (exact) return exact;
+  if (text.includes('TURNSTILE') || text.includes('CAPTCHA')) return 'captcha';
+  if (text.includes('2FA') || text.includes('TOTP') || text.includes('TWO_FACTOR')) return 'two_factor';
+  if (text.includes('LOGIN_AGREEMENT') || text.includes('AGREEMENT_REQUIRED') || text.includes('ACCEPT_AGREEMENT')) return 'agreement';
+  return undefined;
 }
 function serverReason(body) {
   if (!isObject(body)) return undefined;
@@ -242,7 +247,9 @@ function authFailure(error) {
   if (!reason && err.status >= 500) reason = 'server_error';
   if (reason === 'unauthorized') reason = 'credentials';
   const map = {
-    credentials: ['credentials', 'Email or password was rejected.'], captcha: ['captcha_required', 'Sign-in requires a captcha; complete it in a browser and retry.'],
+    credentials: ['credentials', 'Email or password was rejected.'],
+    captcha: ['captcha_required', 'Sign-in requires a captcha or Turnstile verification; sign in in a browser and use the browser token method instead.'],
+    agreement: ['agreement_required', 'Sign-in requires accepting the site login agreement; sign in in a browser and use the browser token method instead.'],
     two_factor: ['two_factor_required', 'Sign-in requires two-factor authentication, which is not supported here.'], rate_limit: ['rate_limited', 'Too many requests; try again later.'],
     disabled: ['disabled', 'This account is disabled on the server.'], forbidden: ['sign_in_rejected', 'The server rejected sign-in for this account.'],
     unsupported: ['unsupported', 'The server does not support this endpoint.'], server_error: ['transient', 'The server is temporarily unavailable; try again later.'],
@@ -271,6 +278,143 @@ export async function login(site, email, password, opts = {}) {
   const tokens = parseTokenData(data), user = isObject(data?.user) ? data.user : {};
   return { type: 'api', key: '', metadata: { site: canonical, email, ...(nonEmpty(user.username) ? { username: user.username } : {}), password, accessToken: tokens.accessToken,
     ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}), ...(tokens.expiresAt !== undefined ? { expiresAt: tokens.expiresAt } : {}) } };
+}
+function stripWrappingQuotes(text) {
+  let value = text.trim();
+  while (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+function cleanTokenValue(value) {
+  if (typeof value !== 'string') return '';
+  let text = stripWrappingQuotes(value);
+  text = text.replace(/^authorization\s*:\s*/i, '').trim();
+  text = text.replace(/^bearer\s+/i, '').trim();
+  text = stripWrappingQuotes(text);
+  if (!text || text.length > 8192 || /^(?:null|undefined)$/i.test(text) || /[\s\u0000-\u001f\u007f]/.test(text)) return '';
+  return text;
+}
+function jwtExpiryMs(token) {
+  if (typeof token !== 'string') return undefined;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return undefined;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp) && payload.exp > 0) {
+      return Math.round(payload.exp * 1000);
+    }
+  } catch {}
+  return undefined;
+}
+function parseTokenObject(obj) {
+  if (!isObject(obj)) return null;
+  const src = isObject(obj.data) && !obj.access_token && !obj.auth_token && !obj.accessToken && !obj.token && !obj.refresh_token && !obj.refreshToken
+    ? obj.data
+    : obj;
+  const accessToken = cleanTokenValue(src.access_token ?? src.auth_token ?? src.accessToken ?? src.token);
+  const refreshToken = cleanTokenValue(src.refresh_token ?? src.refreshToken);
+  const rawExp = src.expires_at ?? src.token_expires_at ?? src.expiresAt;
+  const parsedExp = timestamp(rawExp);
+  const expiresAt = Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : undefined;
+  if (!accessToken && !refreshToken) return null;
+  return {
+    ...(accessToken ? { accessToken } : {}),
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    singleToken: false,
+  };
+}
+export function parseBrowserTokenInput(input) {
+  if (isObject(input)) {
+    const parsed = parseTokenObject(input);
+    if (parsed) return parsed;
+    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+  }
+  if (typeof input !== 'string') {
+    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+  }
+  const raw = input.trim();
+  if (!raw || raw.length > 16_384) {
+    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+  }
+  const candidates = [raw];
+  const unquoted = stripWrappingQuotes(raw);
+  if (unquoted && unquoted !== raw) candidates.push(unquoted);
+  for (const candidate of candidates) {
+    if (candidate.startsWith('{') && candidate.endsWith('}')) {
+      const obj = parseJson(candidate);
+      if (obj) {
+        const parsed = parseTokenObject(obj);
+        if (parsed) return parsed;
+      }
+      throw new ApiError('invalid_input', 'The pasted JSON does not contain a valid auth_token or refresh_token.', { reason: 'invalid_input' });
+    }
+    if (candidate.startsWith('"') && candidate.endsWith('"')) {
+      try {
+        const decoded = JSON.parse(candidate);
+        if (typeof decoded === 'string' && decoded.trim().startsWith('{')) {
+          const obj = parseJson(decoded.trim());
+          if (obj) {
+            const parsed = parseTokenObject(obj);
+            if (parsed) return parsed;
+          }
+        }
+      } catch {}
+    }
+  }
+  const token = cleanTokenValue(raw);
+  if (!token) {
+    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+  }
+  return { accessToken: token, singleToken: true };
+}
+export async function loginWithToken(site, tokenInput, opts = {}) {
+  const canonical = normalizeSite(site);
+  const parsed = parseBrowserTokenInput(tokenInput);
+  let accessToken = parsed.accessToken;
+  let refreshToken = parsed.refreshToken;
+  let expiresAt = parsed.expiresAt;
+  const fetchMe = (token) => request(canonical, ME_PATH, { fetchImpl: opts.fetchImpl, signal: opts.signal, timeoutMs: opts.timeoutMs, token });
+  let data;
+  if (accessToken) {
+    try {
+      data = await fetchMe(accessToken);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.status !== 401) throw authFailure(error);
+      const candidateRefresh = refreshToken || (parsed.singleToken ? accessToken : '');
+      if (!candidateRefresh) throw authFailure(error);
+      let refreshed;
+      try { refreshed = await refreshTokens(canonical, candidateRefresh, opts); } catch { throw authFailure(error); }
+      accessToken = refreshed.accessToken;
+      refreshToken = refreshed.refreshToken ?? candidateRefresh;
+      expiresAt = refreshed.expiresAt;
+      try { data = await fetchMe(accessToken); } catch (retryError) { throw authFailure(retryError); }
+    }
+  } else {
+    let refreshed;
+    try { refreshed = await refreshTokens(canonical, refreshToken, opts); } catch (error) { throw authFailure(error); }
+    accessToken = refreshed.accessToken;
+    refreshToken = refreshed.refreshToken ?? refreshToken;
+    expiresAt = refreshed.expiresAt;
+    try { data = await fetchMe(accessToken); } catch (error) { throw authFailure(error); }
+  }
+  if (!isObject(data)) badToken('malformed');
+  if (expiresAt === undefined) expiresAt = jwtExpiryMs(accessToken);
+  const email = [data.email, data.username, data.id !== undefined && data.id !== null ? `user-${String(data.id)}` : ''].find(nonEmpty) || 'sub2api-user';
+  const username = nonEmpty(data.username) ? data.username : undefined;
+  return {
+    type: 'api',
+    key: '',
+    metadata: {
+      site: canonical,
+      email,
+      ...(username ? { username } : {}),
+      accessToken,
+      ...(nonEmpty(refreshToken) ? { refreshToken } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    },
+  };
 }
 export function authField(auth, key) {
   const source = isObject(auth) ? auth : {}, metadata = isObject(source.metadata) ? source.metadata : {};

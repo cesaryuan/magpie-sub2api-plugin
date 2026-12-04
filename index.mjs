@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey,
-  isAmbiguousMutation, login, meta, normalizeSite, readAvailableGroups, readKeyList,
-  request, savedApiKeys, savedKeyRecords, usageOnce,
+  isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
+  readAvailableGroups, readKeyList, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
 import { MODEL_DEFAULTS, catalogFromSources, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
@@ -862,9 +862,8 @@ async function authorizeDelete(site, auth, inputs, protocol, opts) {
   return successResult(after.auth, after.keys, selected, { protocol, routes })
 }
 
-async function listsForAsk(inputs) {
-  const site = normalizeSite(inputs?.site)
-  const auth = await login(site, inputs?.email, inputs?.password, {})
+async function listsForAsk(authLoader) {
+  const auth = await authLoader()
   let keys, groups, keyError, groupError, current = auth
   try {
     const result = await readKeyList(current)
@@ -878,14 +877,79 @@ async function listsForAsk(inputs) {
   return { keys, groups, keyError, groupError }
 }
 
-const PROMPTS = [
-  {
-    type: "text", key: "site", message: "Sub2API 站点地址（根地址，不含 /api/v1 或 /v1）",
-    placeholder: "https://sub2api.example.com",
-    validate(value) {
-      try { normalizeSite(value); return undefined } catch { return "请输入有效的 HTTPS 站点根地址（本机回环测试可使用 HTTP）" }
-    },
+async function askOperationFollowUp(answers, authLoader) {
+  const operation = operationChoice(answers.operation)
+  if (operation === "use") return null
+  try {
+    if (operation === "add") {
+      if (answers.groupId === undefined || answers.groupId === null || !nonEmpty(String(answers.groupId))) {
+        const { groups, groupError } = await listsForAsk(authLoader)
+        if (groupError) throw groupError
+        if (!groups?.length) throw new ApiError("no_group", "This account has no available Sub2API groups.", { reason: "no_group" })
+        return {
+          type: "select", key: "groupId", message: "选择新 API Key 所属分组",
+          options: groups.map((group) => ({ label: groupOptionLabel(group), value: String(group.id) })),
+        }
+      }
+      if (!nonEmpty(answers.keyName)) {
+        return {
+          type: "text", key: "keyName", message: "新 API Key 名称（仅用于区分，不会显示 Key 明文）",
+          placeholder: "magpie",
+          validate: (value) => {
+            const text = String(value ?? "").trim()
+            if (!text || text.length > 120) return "请输入 1–120 个字符的名称"
+            if (/[\u0000-\u001f\u007f]/.test(text)) return "名称不能包含控制字符"
+            return undefined
+          },
+        }
+      }
+      return null
+    }
+    if (operation === "delete") {
+      if (answers.deleteKeyId === undefined || answers.deleteKeyId === null || !nonEmpty(String(answers.deleteKeyId))) {
+        const { keys, keyError } = await listsForAsk(authLoader)
+        if (keyError) throw keyError
+        const selectable = (keys ?? []).filter((key) => selectableKeyId(key.id))
+        if (!selectable.length) throw new ApiError("no_key", "This account has no API keys that can be deleted here.", { reason: "no_key" })
+        return {
+          type: "select", key: "deleteKeyId", message: "选择要删除的 API Key（只显示名称、分组和编号，不显示 Key 明文）",
+          options: selectable.map((key) => ({ label: keyOptionLabel(key), value: String(key.id) })),
+        }
+      }
+      if (answers.deleteConfirm !== "yes" && answers.deleteConfirm !== "no") {
+        return {
+          type: "select", key: "deleteConfirm",
+          message: "确认删除？这会在 Sub2API 站点上立即删除该 API Key，可能影响使用同一 Key 的其他应用。",
+          options: DELETE_CONFIRM_OPTIONS,
+        }
+      }
+      return null
+    }
+  } catch (error) {
+    throw askMessage(error)
+  }
+  return null
+}
+
+const SITE_PROMPT = {
+  type: "text", key: "site", message: "Sub2API 站点地址（根地址，不含 /api/v1 或 /v1）",
+  placeholder: "https://sub2api.example.com",
+  validate(value) {
+    try { normalizeSite(value); return undefined } catch { return "请输入有效的 HTTPS 站点根地址（本机回环测试可使用 HTTP）" }
   },
+}
+const OPERATION_PROMPT = {
+  type: "select", key: "operation",
+  message: "API Key 操作（use 保持现有行为；add/delete 会重新登录并替换该账户的插件凭据）",
+  options: OPERATION_OPTIONS,
+}
+const PROTOCOL_PROMPT = {
+  type: "select", key: "protocol",
+  message: "模型接口协议（auto：Anthropic→Messages，OpenAI/Grok→Responses，其他→Chat）",
+  options: PROTOCOL_OPTIONS,
+}
+const PROMPTS = [
+  SITE_PROMPT,
   {
     type: "text", key: "email", message: "Sub2API 登录邮箱",
     validate: (value) => String(value ?? "").includes("@") ? undefined : "请输入登录邮箱",
@@ -894,18 +958,25 @@ const PROMPTS = [
     type: "password", key: "password", message: "Sub2API 登录密码（仅用于站点登录，不会发送给模型接口）",
     validate: (value) => String(value ?? "") ? undefined : "请输入登录密码",
   },
-  {
-    type: "select", key: "operation",
-    message: "API Key 操作（use 保持现有行为；add/delete 会重新登录并替换该账户的插件凭据）",
-    options: OPERATION_OPTIONS,
-  },
-  {
-    type: "select", key: "protocol",
-    message: "模型接口协议（auto：Anthropic→Messages，OpenAI/Grok→Responses，其他→Chat）",
-    options: PROTOCOL_OPTIONS,
-  },
+  OPERATION_PROMPT,
+  PROTOCOL_PROMPT,
 ]
 const PROMPT_BY_KEY = Object.fromEntries(PROMPTS.map((prompt) => [prompt.key, prompt]))
+
+const TOKEN_PROMPT = {
+  type: "password", key: "token",
+  message: "浏览器登录令牌（在网页登录后，F12 控制台运行 localStorage.getItem('auth_token') 复制，也可粘贴含 auth_token/refresh_token 的 JSON）",
+  placeholder: "eyJhbGciOi... 或 {\"auth_token\":\"...\",\"refresh_token\":\"...\"}",
+  validate(value) {
+    try { parseBrowserTokenInput(value); return undefined } catch { return "请粘贴有效的浏览器 auth_token、refresh_token 或 JSON" }
+  },
+}
+const TOKEN_PROMPTS = [
+  SITE_PROMPT,
+  TOKEN_PROMPT,
+  OPERATION_PROMPT,
+  PROTOCOL_PROMPT,
+]
 
 export default async function Sub2APIPlugin(input, options) {
   const syncFlights = new Map()
@@ -921,6 +992,17 @@ export default async function Sub2APIPlugin(input, options) {
       result.metadata = merged.auth.metadata
     }
     return result
+  }
+
+  const completeAuthorize = async (site, auth, inputs, { signal } = {}) => {
+    const operation = operationChoice(inputs?.operation)
+    const protocol = protocolChoice(inputs?.protocol)
+    let result
+    if (operation === "use") result = await authorizeUse(site, auth, protocol, { signal })
+    else if (operation === "add") result = await authorizeAdd(site, auth, inputs, protocol, { signal })
+    else if (operation === "delete") result = await authorizeDelete(site, auth, inputs, protocol, { signal })
+    else return { type: "failed", error: "Unsupported API key operation." }
+    return await attachSiteMeta(site, result, { signal })
   }
 
   return {
@@ -952,73 +1034,44 @@ export default async function Sub2APIPlugin(input, options) {
             if (!nonEmpty(answers.password)) return PROMPT_BY_KEY.password
             if (!OPERATIONS.has(answers.operation)) return PROMPT_BY_KEY.operation
             if (!PROTOCOLS.has(answers.protocol)) return PROMPT_BY_KEY.protocol
-            const operation = operationChoice(answers.operation)
-            if (operation === "use") return null
-            try {
-              if (operation === "add") {
-                if (answers.groupId === undefined || answers.groupId === null || !nonEmpty(String(answers.groupId))) {
-                  const { groups, groupError } = await listsForAsk(answers)
-                  if (groupError) throw groupError
-                  if (!groups?.length) throw new ApiError("no_group", "This account has no available Sub2API groups.", { reason: "no_group" })
-                  return {
-                    type: "select", key: "groupId", message: "选择新 API Key 所属分组",
-                    options: groups.map((group) => ({ label: groupOptionLabel(group), value: String(group.id) })),
-                  }
-                }
-                if (!nonEmpty(answers.keyName)) {
-                  return {
-                    type: "text", key: "keyName", message: "新 API Key 名称（仅用于区分，不会显示 Key 明文）",
-                    placeholder: "magpie",
-                    validate: (value) => {
-                      const text = String(value ?? "").trim()
-                      if (!text || text.length > 120) return "请输入 1–120 个字符的名称"
-                      if (/[\u0000-\u001f\u007f]/.test(text)) return "名称不能包含控制字符"
-                      return undefined
-                    },
-                  }
-                }
-                return null
-              }
-              if (operation === "delete") {
-                if (answers.deleteKeyId === undefined || answers.deleteKeyId === null || !nonEmpty(String(answers.deleteKeyId))) {
-                  const { keys, keyError } = await listsForAsk(answers)
-                  if (keyError) throw keyError
-                  const selectable = (keys ?? []).filter((key) => selectableKeyId(key.id))
-                  if (!selectable.length) throw new ApiError("no_key", "This account has no API keys that can be deleted here.", { reason: "no_key" })
-                  return {
-                    type: "select", key: "deleteKeyId", message: "选择要删除的 API Key（只显示名称、分组和编号，不显示 Key 明文）",
-                    options: selectable.map((key) => ({ label: keyOptionLabel(key), value: String(key.id) })),
-                  }
-                }
-                if (answers.deleteConfirm !== "yes" && answers.deleteConfirm !== "no") {
-                  return {
-                    type: "select", key: "deleteConfirm",
-                    message: "确认删除？这会在 Sub2API 站点上立即删除该 API Key，可能影响使用同一 Key 的其他应用。",
-                    options: DELETE_CONFIRM_OPTIONS,
-                  }
-                }
-                return null
-              }
-            } catch (error) {
-              throw askMessage(error)
-            }
-            return null
+            return await askOperationFollowUp(answers, () => login(normalizeSite(answers.site), answers.email, answers.password, {}))
           },
           async authorize(inputs, { signal } = {}) {
             try {
               const site = normalizeSite(inputs?.site)
               const operation = operationChoice(inputs?.operation)
-              const protocol = protocolChoice(inputs?.protocol)
               if (operation === "delete" && inputs?.deleteConfirm !== "yes") {
                 return { type: "failed", error: "API key deletion was not confirmed." }
               }
               const auth = await login(site, inputs?.email, inputs?.password, { signal })
-              let result
-              if (operation === "use") result = await authorizeUse(site, auth, protocol, { signal })
-              else if (operation === "add") result = await authorizeAdd(site, auth, inputs, protocol, { signal })
-              else if (operation === "delete") result = await authorizeDelete(site, auth, inputs, protocol, { signal })
-              else return { type: "failed", error: "Unsupported API key operation." }
-              return await attachSiteMeta(site, result, { signal })
+              return await completeAuthorize(site, auth, inputs, { signal })
+            } catch (error) {
+              return { type: "failed", error: safeMessage(error) }
+            }
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: "Sub2API 浏览器令牌（Turnstile / 验证码站点）",
+          prompts: TOKEN_PROMPTS,
+          async ask(inputs) {
+            const answers = isObject(inputs) ? inputs : {}
+            if (!nonEmpty(answers.site)) return SITE_PROMPT
+            if (!nonEmpty(answers.token)) return TOKEN_PROMPT
+            if (!OPERATIONS.has(answers.operation)) return OPERATION_PROMPT
+            if (!PROTOCOLS.has(answers.protocol)) return PROTOCOL_PROMPT
+            return await askOperationFollowUp(answers, () => loginWithToken(normalizeSite(answers.site), answers.token, {}))
+          },
+          async authorize(inputs, { signal } = {}) {
+            try {
+              const site = normalizeSite(inputs?.site)
+              const operation = operationChoice(inputs?.operation)
+              if (operation === "delete" && inputs?.deleteConfirm !== "yes") {
+                return { type: "failed", error: "API key deletion was not confirmed." }
+              }
+              const auth = await loginWithToken(site, inputs?.token, { signal })
+              return await completeAuthorize(site, auth, inputs, { signal })
             } catch (error) {
               return { type: "failed", error: safeMessage(error) }
             }

@@ -6,7 +6,9 @@
 
 - 多站点、多账户：每次添加账户填写自己的 Sub2API 站点地址，模型请求使用该账户的站点和密钥。
 - 支持 HTTPS，HTTP 仅允许本机回环地址；反向代理的路径前缀也可保留。
-- 使用邮箱和密码登录；由 Magpie 保存模型 API Key、面板 JWT 与可选的刷新令牌。
+- 支持两种登录方式：
+  1. **Sub2API 站点账号**：使用邮箱和密码直接登录；
+  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点（如 `codekey.ai`、`sub2api.wishtoapp.com`）——在浏览器完成登录后复制 `auth_token`（或含 `auth_token` / `refresh_token` 的 JSON）粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
 - 登录后，插件随 Magpie 的模型目录刷新同步站点新增、停用或删除的 Key，不用重新添加账号。
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
@@ -41,7 +43,7 @@
 - 删除前会检查是否还剩至少一把可用 Key；若删除后没有可用 Key，会拒绝删除，避免账户无法使用。请先新增再删除。
 - 创建/删除请求不会自动重试，包括收到 401 后不会刷新令牌再重放（避免重复创建/删除）；网络中断导致结果不确定时，插件会重新读取列表确认；无法确认时报告“结果未知”，由用户刷新站点后决定下一步。
 - Key 列表最多保存 32 把可用 Key 用于模型发现；更多 Key 仍保留在站点上，只是不会全部进入本次账户元数据。
-- 站点若要求验证码、TOTP 或额外二次验证，登录会失败并提示该限制；插件不会绕过验证。
+- 站点若要求 Cloudflare Turnstile、验证码、TOTP 或登录协议弹窗，直接邮箱密码登录会失败并提示改用「**Sub2API 浏览器令牌**」登录方式；插件不会绕过人机验证。
 
 ## 模型与分组
 
@@ -88,6 +90,22 @@ magpie plugin login sub2api
 3. **API Key 操作**：通常选 `use`；需要新增或删除时选 `add` 或 `delete`。
 4. **模型协议**：通常选自动；也可指定 Chat Completions、OpenAI Responses 或 Anthropic Messages。
 5. `add`/`delete` 时按动态问题选择分组或要删除的 Key；`add` 还需填写新 Key 名称，`delete` 还需在单独的确认问题中选择 `yes`。
+
+### 浏览器令牌登录（适用于开启 Turnstile / 验证码 / 登录协议的站点）
+
+如果站点开启了 Cloudflare Turnstile 或登录协议校验，选择登录方式 **Sub2API 浏览器令牌（Turnstile / 验证码站点）**：
+
+1. 在浏览器打开该 Sub2API 站点并正常登录。
+2. 按 `F12` 打开开发者工具 → **Console（控制台）**，运行下面任一条命令复制结果：
+   - 仅复制当前令牌（最简，已拉取的各分组 API Key 会持久化保存）：
+     ```js
+     localStorage.getItem('auth_token')
+     ```
+   - 同时复制刷新令牌（支持后台自动续期与同步新增 Key）：
+     ```js
+     JSON.stringify({ auth_token: localStorage.getItem('auth_token'), refresh_token: localStorage.getItem('refresh_token') })
+     ```
+3. 回到 Magpie 粘贴到「浏览器登录令牌」输入框（带引号、`Bearer ` 前缀或完整登录响应 JSON 均可自动识别）。
 
 登录后在 Magpie 供应商列表选择 **Sub2API**。模型来自账户中所有可用 Key 的站点分组，在代理中使用 `sub2api/<站点返回的模型 ID>`。同 ID 跨分组时使用带 `g<分组>[:k<Key编号>]/` 前缀的模型 ID（同时兼容旧的 `@sub2api:` 后缀），并为显示名称追加分组标签；单分组模型名称不变。再次登录可添加另一个站点或账户；每个账户独立使用自己的密钥和模型目录。
 
