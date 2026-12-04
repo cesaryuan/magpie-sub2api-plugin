@@ -69,9 +69,13 @@
       emailPlaceholder: "you@example.com",
       passwordLabel: "密码",
       passwordPlaceholder: "站点登录密码",
-      tokenLabel: "浏览器令牌",
-      tokenPlaceholder: "粘贴 auth_token 或含 refresh_token 的 JSON",
-      tokenHint: "F12 控制台运行 localStorage.getItem('auth_token') 获取。",
+      tokenLabel: "浏览器令牌（JSON）",
+      tokenPlaceholder: '{"auth_token":"...","refresh_token":"..."}',
+      tokenHint: "在站点网页登录后，按 F12 打开控制台运行以下命令并直接复制输出结果粘贴到上方（支持带前后单引号）：",
+      tokenSnippet: "JSON.stringify({auth_token:localStorage.getItem('auth_token'),refresh_token:localStorage.getItem('refresh_token')})",
+      tokenCopy: "复制代码",
+      tokenCopied: "已复制",
+      tokenInvalid: "请粘贴同时包含 auth_token 和 refresh_token 的 JSON（不支持仅输入单个 auth_token）",
       modePlugin: "插件",
       modeGroup: "原生·分组",
       modeSite: "原生·合并",
@@ -306,9 +310,13 @@
       emailPlaceholder: "you@example.com",
       passwordLabel: "Password",
       passwordPlaceholder: "Account password",
-      tokenLabel: "Browser token",
-      tokenPlaceholder: "Paste auth_token or JSON with refresh_token",
-      tokenHint: "Run localStorage.getItem('auth_token') in your site's browser console.",
+      tokenLabel: "Browser token (JSON)",
+      tokenPlaceholder: '{"auth_token":"...","refresh_token":"..."}',
+      tokenHint: "After signing in on the site, run this in the F12 browser console and paste the output above (wrapping quotes are handled automatically):",
+      tokenSnippet: "JSON.stringify({auth_token:localStorage.getItem('auth_token'),refresh_token:localStorage.getItem('refresh_token')})",
+      tokenCopy: "Copy",
+      tokenCopied: "Copied",
+      tokenInvalid: "Paste a JSON object containing both auth_token and refresh_token (single auth_token is not supported)",
       modePlugin: "Plugin",
       modeGroup: "Native · Group",
       modeSite: "Native · Merged",
@@ -515,6 +523,66 @@
     if (!text) return true;
     if (text.length > 384 * 1024) return false;
     return /^(?:https:\/\/|data:image\/)/i.test(text);
+  }
+
+  function stripWrappingQuotes(text) {
+    let v = String(text || "").trim();
+    while (v.length >= 2 && (
+      (v.startsWith('"') && v.endsWith('"')) ||
+      (v.startsWith("'") && v.endsWith("'")) ||
+      (v.startsWith("`") && v.endsWith("`")) ||
+      (v.startsWith("\u2018") && v.endsWith("\u2019")) ||
+      (v.startsWith("\u201c") && v.endsWith("\u201d"))
+    )) {
+      v = v.slice(1, -1).trim();
+    }
+    return v;
+  }
+
+  function validateBrowserTokenJson(raw) {
+    const text = String(raw || "").trim();
+    if (!text || text.length > 16384) return false;
+    const tryParseObj = (cand) => {
+      const s = String(cand || "").trim();
+      if (s.startsWith("{") && s.endsWith("}")) {
+        try {
+          const parsed = JSON.parse(s);
+          if (isObject(parsed)) return parsed;
+        } catch {}
+        if (s.includes('\\"')) {
+          try {
+            const parsed = JSON.parse(s.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, "\\"));
+            if (isObject(parsed)) return parsed;
+          } catch {}
+        }
+      }
+      if (s.startsWith('"') && s.endsWith('"')) {
+        try {
+          const decoded = JSON.parse(s);
+          if (typeof decoded === "string") return tryParseObj(decoded);
+        } catch {}
+      }
+      return null;
+    };
+    const cands = [text];
+    const unquoted = stripWrappingQuotes(text);
+    if (unquoted && unquoted !== text) cands.push(unquoted);
+    for (const c of cands) {
+      const obj = tryParseObj(c);
+      if (!obj) continue;
+      const src = isObject(obj.data) && !obj.access_token && !obj.auth_token && !obj.accessToken && !obj.token && !obj.refresh_token && !obj.refreshToken
+        ? obj.data
+        : obj;
+      const clean = (v) => {
+        if (typeof v !== "string") return "";
+        const s = stripWrappingQuotes(v).replace(/^authorization\s*:\s*/i, "").replace(/^bearer\s+/i, "").trim();
+        return s && !/^(?:null|undefined)$/i.test(s) && !/[\s\u0000-\u001f\u007f]/.test(s) ? s : "";
+      };
+      const at = clean(src.access_token ?? src.auth_token ?? src.accessToken ?? src.token);
+      const rt = clean(src.refresh_token ?? src.refreshToken);
+      if (at && rt) return true;
+    }
+    return false;
   }
 
   const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
@@ -901,6 +969,7 @@
   globalThis.__sub2apiSettingsHelpers = {
     validateSiteUrl,
     validateIconUrl,
+    validateBrowserTokenJson,
     computeProviderIds,
     optionsToRows,
     rowsToOptions,
@@ -1830,7 +1899,7 @@
     const updateReady = () => {
       const hasSite = Boolean(fixedSite || draft.site.trim());
       const hasCreds = draft.method === "token"
-        ? Boolean(draft.token.trim())
+        ? validateBrowserTokenJson(draft.token)
         : Boolean(draft.email.trim() && draft.password);
       submitBtn.disabled = globalBusy || !hasSite || !hasCreds;
     };
@@ -1886,6 +1955,16 @@
         }).wrap,
       );
     } else {
+      const tokErrEl = document.createElement("span");
+      tokErrEl.className = "field-error";
+      tokErrEl.hidden = true;
+      const updateTokenValidity = () => {
+        const trimmed = String(draft.token || "").trim();
+        const invalid = Boolean(trimmed) && !validateBrowserTokenJson(trimmed);
+        tokField.input.classList.toggle("invalid", invalid);
+        tokErrEl.hidden = !invalid;
+        tokErrEl.textContent = invalid ? dict.tokenInvalid : "";
+      };
       const tokField = createField({
         label: dict.tokenLabel,
         value: draft.token,
@@ -1893,13 +1972,55 @@
         type: "password",
         disabled: globalBusy,
         autocomplete: "off",
-        onInput: (val) => { draft.token = val; updateReady(); },
+        onInput: (val) => {
+          draft.token = val;
+          updateTokenValidity();
+          updateReady();
+        },
         onKeyDown: onEnter,
       });
       const tokHint = document.createElement("p");
       tokHint.className = "field-hint";
       tokHint.textContent = dict.tokenHint;
-      tokField.wrap.append(tokHint);
+
+      const snippetBox = document.createElement("div");
+      snippetBox.className = "token-snippet-box";
+      const snippetCode = document.createElement("code");
+      snippetCode.className = "token-snippet-code";
+      snippetCode.textContent = dict.tokenSnippet;
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-sm btn-subtle token-snippet-copy";
+      copyBtn.textContent = dict.tokenCopy;
+      copyBtn.addEventListener("click", async () => {
+        let ok = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(dict.tokenSnippet);
+            ok = true;
+          }
+        } catch {}
+        if (!ok) {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = dict.tokenSnippet;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.append(ta);
+            ta.select();
+            ok = document.execCommand("copy");
+            ta.remove();
+          } catch {}
+        }
+        if (ok) {
+          copyBtn.textContent = dict.tokenCopied;
+          setTimeout(() => { copyBtn.textContent = dict.tokenCopy; }, 1500);
+        }
+      });
+      snippetBox.append(snippetCode, copyBtn);
+
+      tokField.wrap.append(tokErrEl, tokHint, snippetBox);
+      updateTokenValidity();
       fields.append(tokField.wrap);
     }
     drawer.append(fields);
@@ -1934,6 +2055,10 @@
         prune: false,
       };
       if (draft.method === "token") {
+        if (!validateBrowserTokenJson(draft.token)) {
+          setNotice("err", dict.tokenInvalid);
+          return;
+        }
         payload.token = draft.token;
       } else {
         payload.email = draft.email;

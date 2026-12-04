@@ -148,6 +148,13 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(ui.countNativeOverrides(withNative[0].nativeDefaults), 3);
   const roundTripped = structuredClone(ui.rowsToOptions(withNative));
   assert.deepEqual(roundTripped.sites[0].nativeDefaults, { unlisted: false, topUpRate: 0.07, maxConcurrency: 5 });
+
+  // Browser token JSON validation requires both auth_token and refresh_token and strips wrapping quotes
+  assert.equal(ui.validateBrowserTokenJson('{"auth_token":"at","refresh_token":"rt"}'), true);
+  assert.equal(ui.validateBrowserTokenJson('\'{"auth_token":"at","refresh_token":"rt"}\''), true);
+  assert.equal(ui.validateBrowserTokenJson('just-auth-token'), false);
+  assert.equal(ui.validateBrowserTokenJson('{"auth_token":"at"}'), false);
+  assert.equal(ui.validateBrowserTokenJson('{"refresh_token":"rt"}'), false);
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {

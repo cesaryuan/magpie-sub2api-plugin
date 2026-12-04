@@ -146,12 +146,13 @@ test('flat sites array creates independent named providers, auto-fetches omitted
     assert.deepEqual(slot1.auth.methods[1].prompts.map((p) => p.key), ['token', 'operation', 'protocol']);
     assert.equal((await slot1.auth.methods[1].ask({})).key, 'token');
 
-    const res1 = await slot1.auth.methods[1].authorize({ token: jwt, operation: 'use', protocol: 'auto' });
+    const tokenJson = `'${JSON.stringify({ auth_token: jwt, refresh_token: 'rt-multi' })}'`;
+    const res1 = await slot1.auth.methods[1].authorize({ token: tokenJson, operation: 'use', protocol: 'auto' });
     assert.equal(res1.type, 'success');
     assert.equal(res1.key, KEY_A);
     assert.equal(res1.metadata.site, SITE_A);
 
-    const res2 = await slot2.auth.methods[1].authorize({ token: jwt, operation: 'use', protocol: 'auto' });
+    const res2 = await slot2.auth.methods[1].authorize({ token: tokenJson, operation: 'use', protocol: 'auto' });
     assert.equal(res2.type, 'success');
     assert.equal(res2.key, KEY_B);
     assert.equal(res2.metadata.site, SITE_B);

@@ -1295,10 +1295,10 @@ const PROMPT_BY_KEY = Object.fromEntries(PROMPTS.map((prompt) => [prompt.key, pr
 
 const TOKEN_PROMPT = {
   type: "password", key: "token",
-  message: "浏览器登录令牌（在网页登录后，F12 控制台运行 localStorage.getItem('auth_token') 复制，也可粘贴含 auth_token/refresh_token 的 JSON）",
-  placeholder: "eyJhbGciOi... 或 {\"auth_token\":\"...\",\"refresh_token\":\"...\"}",
+  message: "浏览器登录令牌 JSON（在网页登录后，F12 控制台运行 JSON.stringify({auth_token:localStorage.getItem('auth_token'),refresh_token:localStorage.getItem('refresh_token')}) 复制输出结果，前后带单引号也可直接粘贴）",
+  placeholder: '{"auth_token":"...","refresh_token":"..."}',
   validate(value) {
-    try { parseBrowserTokenInput(value); return undefined } catch { return "请粘贴有效的浏览器 auth_token、refresh_token 或 JSON" }
+    try { parseBrowserTokenInput(value); return undefined } catch { return "请粘贴同时包含 auth_token 和 refresh_token 的 JSON（不支持仅输入单个 auth_token）" }
   },
 }
 const TOKEN_PROMPTS = [

@@ -123,7 +123,8 @@ test('authorize and provider.models read rate_multiplier from /keys and fall bac
   });
 
   try {
-    const res = await hooks.auth.methods[1].authorize({ site: SITE, token: jwt, operation: 'use', protocol: 'auto' });
+    const tokenJson = `'${JSON.stringify({ auth_token: jwt, refresh_token: 'rt-rate' })}'`;
+    const res = await hooks.auth.methods[1].authorize({ site: SITE, token: tokenJson, operation: 'use', protocol: 'auto' });
     assert.equal(res.type, 'success');
     assert.equal(res.metadata.apiKeys[0].rateMultiplier, 0.5);
     assert.equal(res.metadata.apiKeys[1].rateMultiplier, 1.5);

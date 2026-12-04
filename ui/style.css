@@ -938,6 +938,34 @@ body {
   gap: 8px 10px;
 }
 
+.token-snippet-box {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--s2a-line);
+  background: var(--s2a-canvas);
+  min-width: 0;
+}
+
+.token-snippet-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--s2a-ink);
+  word-break: break-all;
+  user-select: all;
+  -webkit-user-select: all;
+}
+
+.token-snippet-copy {
+  flex: none;
+}
+
 .signin-footer {
   display: flex;
   align-items: center;

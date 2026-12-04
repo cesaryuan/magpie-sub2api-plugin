@@ -43,20 +43,35 @@ function mockFetch(handler) {
   };
 }
 
-test('parseBrowserTokenInput accepts raw tokens, quotes, Bearer headers, and JSON payloads', () => {
+test('parseBrowserTokenInput requires both auth_token and refresh_token and strips wrapping console quotes', () => {
   const jwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
-  assert.deepEqual(parseBrowserTokenInput(jwt), { accessToken: jwt, singleToken: true });
-  assert.deepEqual(parseBrowserTokenInput(`'${jwt}'`), { accessToken: jwt, singleToken: true });
-  assert.deepEqual(parseBrowserTokenInput(`Authorization: Bearer ${jwt}`), { accessToken: jwt, singleToken: true });
-  assert.deepEqual(parseBrowserTokenInput(`Bearer "${jwt}"`), { accessToken: jwt, singleToken: true });
-
   const jsonPair = JSON.stringify({ auth_token: jwt, refresh_token: 'rt-synthetic-1' });
+
+  // Plain JSON
   assert.deepEqual(parseBrowserTokenInput(jsonPair), {
     accessToken: jwt,
     refreshToken: 'rt-synthetic-1',
     singleToken: false,
   });
+  // Single-quoted string output directly copied from browser DevTools console
   assert.deepEqual(parseBrowserTokenInput(`'${jsonPair}'`), {
+    accessToken: jwt,
+    refreshToken: 'rt-synthetic-1',
+    singleToken: false,
+  });
+  // Double-quoted JSON string literal and single-quoted escaped JSON
+  assert.deepEqual(parseBrowserTokenInput(JSON.stringify(jsonPair)), {
+    accessToken: jwt,
+    refreshToken: 'rt-synthetic-1',
+    singleToken: false,
+  });
+  assert.deepEqual(parseBrowserTokenInput(`'${jsonPair.replace(/"/g, '\\"')}'`), {
+    accessToken: jwt,
+    refreshToken: 'rt-synthetic-1',
+    singleToken: false,
+  });
+  // Smart quotes
+  assert.deepEqual(parseBrowserTokenInput(`\u2018${jsonPair}\u2019`), {
     accessToken: jwt,
     refreshToken: 'rt-synthetic-1',
     singleToken: false,
@@ -69,7 +84,24 @@ test('parseBrowserTokenInput accepts raw tokens, quotes, Bearer headers, and JSO
     singleToken: false,
   });
 
-  for (const bad of ['', '   ', 'null', "'null'", 'undefined', 'has spaces inside', '{}', '{"foo":"bar"}']) {
+  // Single auth_token (bare, quoted, Bearer, or JSON missing refresh_token) and missing auth_token must be rejected
+  for (const bad of [
+    '',
+    '   ',
+    'null',
+    "'null'",
+    'undefined',
+    'has spaces inside',
+    '{}',
+    '{"foo":"bar"}',
+    jwt,
+    `'${jwt}'`,
+    `Authorization: Bearer ${jwt}`,
+    `Bearer "${jwt}"`,
+    JSON.stringify({ auth_token: jwt }),
+    `'${JSON.stringify({ auth_token: jwt, refresh_token: null })}'`,
+    JSON.stringify({ refresh_token: 'rt-only' }),
+  ]) {
     assert.throws(() => parseBrowserTokenInput(bad), (err) => {
       assert.equal(err.code, 'invalid_input');
       if (bad.trim()) assert.ok(!err.message.includes(bad.trim()));
@@ -102,9 +134,10 @@ test('login classifies Turnstile and login-agreement 400 rejections clearly', as
   }
 });
 
-test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and supports refresh fallback', async () => {
+test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and refreshes on 401 with refresh_token', async () => {
   const exp = Math.floor(Date.now() / 1000) + 7200;
   const jwt = makeJwt(exp);
+  const consoleOutput = `'${JSON.stringify({ auth_token: jwt, refresh_token: 'rt-initial' })}'`;
 
   const q1 = mockFetch((url, init) => {
     assert.equal(url, `${SITE}/api/v1/auth/me`);
@@ -112,7 +145,7 @@ test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and suppor
     return envelope({ id: 7, email: EMAIL, username: USERNAME, balance: 12.5 });
   });
   try {
-    const auth = await loginWithToken(`${SITE}/`, `'${jwt}'`, { fetchImpl: globalThis.fetch });
+    const auth = await loginWithToken(`${SITE}/`, consoleOutput, { fetchImpl: globalThis.fetch });
     assert.equal(auth.type, 'api');
     assert.equal(auth.metadata.site, SITE);
     assert.equal(auth.metadata.email, EMAIL);
@@ -120,19 +153,20 @@ test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and suppor
     assert.equal(auth.metadata.accessToken, jwt);
     assert.equal(auth.metadata.expiresAt, exp * 1000);
     assert.equal(auth.metadata.password, undefined);
-    assert.equal(auth.metadata.refreshToken, undefined);
+    assert.equal(auth.metadata.refreshToken, 'rt-initial');
   } finally {
     q1.restore();
   }
 
-  // Standalone refresh_token: /auth/me 401 -> /auth/refresh -> /auth/me 200
+  // Expired auth_token with valid refresh_token: /auth/me 401 -> /auth/refresh -> /auth/me 200
   const freshJwt = makeJwt(exp + 3600);
+  const expiredPayload = `'${JSON.stringify({ auth_token: 'expired-jwt', refresh_token: 'rt-valid-token' })}'`;
   const q2 = mockFetch((url, init) => {
-    if (url.endsWith('/api/v1/auth/me') && init.headers.authorization === 'Bearer rt-only-token') {
+    if (url.endsWith('/api/v1/auth/me') && init.headers.authorization === 'Bearer expired-jwt') {
       return rejection(401, { code: 401, message: 'UNAUTHORIZED' });
     }
     if (url.endsWith('/api/v1/auth/refresh')) {
-      assert.deepEqual(JSON.parse(init.body), { refresh_token: 'rt-only-token' });
+      assert.deepEqual(JSON.parse(init.body), { refresh_token: 'rt-valid-token' });
       return envelope({ access_token: freshJwt, refresh_token: 'rt-rotated-token', expires_in: 3600 });
     }
     if (url.endsWith('/api/v1/auth/me') && init.headers.authorization === `Bearer ${freshJwt}`) {
@@ -141,7 +175,7 @@ test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and suppor
     throw new Error(`unexpected ${url}`);
   });
   try {
-    const auth = await loginWithToken(SITE, 'rt-only-token', { fetchImpl: globalThis.fetch });
+    const auth = await loginWithToken(SITE, expiredPayload, { fetchImpl: globalThis.fetch });
     assert.equal(auth.metadata.accessToken, freshJwt);
     assert.equal(auth.metadata.refreshToken, 'rt-rotated-token');
     assert.equal(auth.metadata.email, EMAIL);
@@ -152,6 +186,7 @@ test('loginWithToken authenticates via /auth/me, extracts JWT expiry, and suppor
 
 test('browser token auth method pulls all multi-group keys and keeps cached keys if token later expires', async () => {
   const jwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+  const tokenJson = `'${JSON.stringify({ auth_token: jwt, refresh_token: 'rt-keep' })}'`;
   const hooks = await pluginModule.default({ magpie: true });
   assert.equal(hooks.auth.methods.length, 2);
   const method = hooks.auth.methods[1];
@@ -161,9 +196,9 @@ test('browser token auth method pulls all multi-group keys and keeps cached keys
 
   assert.equal((await method.ask({})).key, 'site');
   assert.equal((await method.ask({ site: SITE })).key, 'token');
-  assert.equal((await method.ask({ site: SITE, token: jwt })).key, 'operation');
-  assert.equal((await method.ask({ site: SITE, token: jwt, operation: 'use' })).key, 'protocol');
-  assert.equal(await method.ask({ site: SITE, token: jwt, operation: 'use', protocol: 'auto' }), null);
+  assert.equal((await method.ask({ site: SITE, token: tokenJson })).key, 'operation');
+  assert.equal((await method.ask({ site: SITE, token: tokenJson, operation: 'use' })).key, 'protocol');
+  assert.equal(await method.ask({ site: SITE, token: tokenJson, operation: 'use', protocol: 'auto' }), null);
 
   let failPanel = false;
   const q = mockFetch((url, init) => {
@@ -206,7 +241,7 @@ test('browser token auth method pulls all multi-group keys and keeps cached keys
   try {
     const res = await method.authorize({
       site: SITE,
-      token: JSON.stringify({ auth_token: jwt, refresh_token: 'rt-keep' }),
+      token: tokenJson,
       operation: 'use',
       protocol: 'auto',
     });

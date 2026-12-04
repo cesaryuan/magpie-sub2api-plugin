@@ -295,7 +295,13 @@ export async function login(site, email, password, opts = {}) {
 }
 function stripWrappingQuotes(text) {
   let value = text.trim();
-  while (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+  while (value.length >= 2 && (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'")) ||
+    (value.startsWith('`') && value.endsWith('`')) ||
+    (value.startsWith('\u2018') && value.endsWith('\u2019')) ||
+    (value.startsWith('\u201c') && value.endsWith('\u201d'))
+  )) {
     value = value.slice(1, -1).trim();
   }
   return value;
@@ -331,57 +337,65 @@ function parseTokenObject(obj) {
   const rawExp = src.expires_at ?? src.token_expires_at ?? src.expiresAt;
   const parsedExp = timestamp(rawExp);
   const expiresAt = Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : undefined;
-  if (!accessToken && !refreshToken) return null;
+  if (!accessToken || !refreshToken) return null;
   return {
-    ...(accessToken ? { accessToken } : {}),
-    ...(refreshToken ? { refreshToken } : {}),
+    accessToken,
+    refreshToken,
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     singleToken: false,
   };
 }
+function tryParseJsonObjectCandidate(candidate) {
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    const direct = parseJson(trimmed);
+    if (direct) return direct;
+    // Handle JS console single-quoted string with escaped quotes, e.g. '{\"auth_token\":\"...\"}'
+    if (trimmed.includes('\\"')) {
+      const unescaped = trimmed.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      const reparsed = parseJson(unescaped);
+      if (reparsed) return reparsed;
+    }
+  }
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const decoded = JSON.parse(trimmed);
+      if (typeof decoded === 'string') return tryParseJsonObjectCandidate(decoded);
+    } catch {}
+  }
+  return null;
+}
 export function parseBrowserTokenInput(input) {
+  const missingPairError = () => new ApiError(
+    'invalid_input',
+    '请粘贴同时包含 auth_token 和 refresh_token 的 JSON（不支持仅输入单个 auth_token）。',
+    { reason: 'invalid_input' },
+  );
   if (isObject(input)) {
     const parsed = parseTokenObject(input);
     if (parsed) return parsed;
-    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+    throw missingPairError();
   }
   if (typeof input !== 'string') {
-    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+    throw missingPairError();
   }
   const raw = input.trim();
   if (!raw || raw.length > 16_384) {
-    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
+    throw missingPairError();
   }
   const candidates = [raw];
   const unquoted = stripWrappingQuotes(raw);
   if (unquoted && unquoted !== raw) candidates.push(unquoted);
   for (const candidate of candidates) {
-    if (candidate.startsWith('{') && candidate.endsWith('}')) {
-      const obj = parseJson(candidate);
-      if (obj) {
-        const parsed = parseTokenObject(obj);
-        if (parsed) return parsed;
-      }
-      throw new ApiError('invalid_input', 'The pasted JSON does not contain a valid auth_token or refresh_token.', { reason: 'invalid_input' });
-    }
-    if (candidate.startsWith('"') && candidate.endsWith('"')) {
-      try {
-        const decoded = JSON.parse(candidate);
-        if (typeof decoded === 'string' && decoded.trim().startsWith('{')) {
-          const obj = parseJson(decoded.trim());
-          if (obj) {
-            const parsed = parseTokenObject(obj);
-            if (parsed) return parsed;
-          }
-        }
-      } catch {}
+    const obj = tryParseJsonObjectCandidate(candidate);
+    if (obj) {
+      const parsed = parseTokenObject(obj);
+      if (parsed) return parsed;
+      throw missingPairError();
     }
   }
-  const token = cleanTokenValue(raw);
-  if (!token) {
-    throw new ApiError('invalid_input', 'Please paste a valid browser login token.', { reason: 'invalid_input' });
-  }
-  return { accessToken: token, singleToken: true };
+  throw missingPairError();
 }
 export async function loginWithToken(site, tokenInput, opts = {}) {
   const canonical = normalizeSite(site);
