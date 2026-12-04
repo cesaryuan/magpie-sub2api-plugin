@@ -932,6 +932,8 @@
   let serviceState = "idle"; // idle | connecting | ready | panel_only | expired | error
   let serviceError = "";
   let accounts = [];
+  let siteMetaMap = new Map(); // normalizedSite -> { siteName, icon }
+  let siteMetaFetching = false;
   let accountDrafts = new Map(); // accountId -> { mode, prune }
   let openSignInKey = ""; // row._key or "__other__"
   let signInDrafts = new Map(); // key -> { method, site, email, password, token, mode }
@@ -1176,11 +1178,42 @@
     } catch {}
   }
 
+  function absorbSiteMeta(entries) {
+    let changed = false;
+    for (const item of Array.isArray(entries) ? entries : []) {
+      const site = typeof item?.site === "string" ? item.site : "";
+      if (!site) continue;
+      const prev = siteMetaMap.get(site) || { siteName: "", icon: "" };
+      const siteName = typeof item.siteName === "string" && item.siteName.trim() ? item.siteName.trim() : prev.siteName;
+      const icon = typeof item.icon === "string" && /^data:image\//i.test(item.icon.trim()) ? item.icon.trim() : prev.icon;
+      if (siteName !== prev.siteName || icon !== prev.icon) {
+        siteMetaMap.set(site, { siteName, icon });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async function refreshSiteMetaInBackground() {
+    if (!isOnServiceOrigin() || siteMetaFetching) return;
+    siteMetaFetching = true;
+    try {
+      const data = await serviceRequest("site-meta", undefined, { retries: 1 });
+      if (absorbSiteMeta(data?.sites)) {
+        render();
+      }
+    } catch {} finally {
+      siteMetaFetching = false;
+    }
+  }
+
   async function loadServiceAccounts({ retries = 4 } = {}) {
     if (!isOnServiceOrigin()) return;
     try {
       const data = await serviceRequest("accounts", undefined, { retries });
       accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+      absorbSiteMeta(data?.sites);
+      absorbSiteMeta(accounts);
       for (const acc of accounts) {
         const existing = accountDrafts.get(acc.id);
         if (!existing || !MODES.includes(existing.mode)) {
@@ -1189,6 +1222,9 @@
       }
       serviceState = "ready";
       serviceError = "";
+      if (data?.metaPending) {
+        void refreshSiteMetaInBackground();
+      }
     } catch (err) {
       if (serviceState !== "expired") {
         serviceState = "error";
@@ -1341,7 +1377,10 @@
 
     const pointer = e.pointerId;
     const y0 = e.clientY;
-    const grab = y0 - item.getBoundingClientRect().top;
+    const scrollY0 = window.scrollY;
+    const baseTops = items.map((n) => n.getBoundingClientRect().top);
+    const heights = items.map((n) => n.offsetHeight);
+    const grab = y0 - baseTops[from];
     let dragging = false;
     let ended = false;
     let to = from;
@@ -1351,9 +1390,8 @@
     const paint = () => {
       frame = 0;
       if (!dragging || !items.every((n) => n.isConnected)) return finish(false);
-      const listTop = el.list.getBoundingClientRect().top;
-      const tops = items.map((n) => listTop + n.offsetTop);
-      const heights = items.map((n) => n.offsetHeight);
+      const scrollDelta = window.scrollY - scrollY0;
+      const tops = baseTops.map((t) => t - scrollDelta);
       const h = heights[from];
       const lo = tops[0] - tops[from];
       const hi = tops[tops.length - 1] + heights[heights.length - 1] - h - tops[from];
@@ -1579,13 +1617,20 @@
 
   // ---- UI Components ----
 
-  function createAvatar(row, title, host) {
+  function createAvatar(row, title, host, discoveredIcon = "") {
     const box = document.createElement("span");
-    box.className = `site-avatar tone-${toneOf(host || title || row._key)}`;
+    const rawIcon = typeof row.icon === "string" && /^data:image\//i.test(row.icon.trim())
+      ? row.icon.trim()
+      : typeof discoveredIcon === "string" && /^data:image\//i.test(discoveredIcon.trim())
+        ? discoveredIcon.trim()
+        : "";
+    box.className = rawIcon
+      ? "site-avatar has-img"
+      : `site-avatar tone-${toneOf(host || title || row._key)}`;
     box.setAttribute("aria-hidden", "true");
-    if (typeof row.icon === "string" && /^data:image\//i.test(row.icon.trim())) {
+    if (rawIcon) {
       const img = document.createElement("img");
-      img.src = row.icon.trim();
+      img.src = rawIcon;
       img.alt = "";
       box.append(img);
     } else {
@@ -2849,7 +2894,8 @@
       const urlCheck = validateSiteUrl(row.site);
       const normalizedSite = urlCheck.ok ? urlCheck.normalized : "";
       const host = siteHostOf(row.site);
-      const fetchedName = activeProviders.get(providerId) || "";
+      const discovered = normalizedSite ? siteMetaMap.get(normalizedSite) : null;
+      const fetchedName = discovered?.siteName || activeProviders.get(providerId) || "";
       const displayTitleOf = (r) => r.name.trim() || fetchedName || siteHostOf(r.site) || dict.unnamed;
       const titleText = displayTitleOf(row);
 
@@ -2874,7 +2920,7 @@
         dragHandle.title = dict.dragTip;
         dragHandle.setAttribute("aria-label", dict.dragTip);
       }
-      const avatar = createAvatar(row, titleText, host);
+      const avatar = createAvatar(row, titleText, host, discovered?.icon || "");
       dragHandle.append(avatar);
       dragHandle.addEventListener("pointerdown", (e) => startRowDrag(e, dragHandle, item));
       dragHandle.addEventListener("click", (e) => {

@@ -3,7 +3,7 @@ import { normalizeSite } from "./internal.mjs"
 const MAX_ICON_BYTES = 1024 * 1024
 const MAX_INLINE_BYTES = 512 * 1024
 const MAX_ICON_STRING = 3 << 19
-const MAX_PERSIST_ICON_STRING = 65_536
+const MAX_PERSIST_ICON_STRING = 384 * 1024
 const MAX_META_BODY = 512 * 1024
 const DEFAULT_ICON_TIMEOUT = 4_000
 const MAX_REDIRECTS = 3
@@ -105,13 +105,41 @@ function decodeDataImageUri(uri) {
   try {
     if (/;base64$/i.test(header)) {
       const bytes = new Uint8Array(Buffer.from(payload, "base64"))
-      return detectImageMime(bytes) ? uri : null
+      const mime = detectImageMime(bytes)
+      return mime ? `data:${mime};base64,${Buffer.from(bytes).toString("base64")}` : null
     }
     const decoded = decodeURIComponent(payload)
     const bytes = new TextEncoder().encode(decoded)
-    return detectImageMime(bytes) ? uri : null
+    const mime = detectImageMime(bytes)
+    return mime ? `data:${mime};base64,${Buffer.from(bytes).toString("base64")}` : null
   } catch {
     return null
+  }
+}
+
+/** Convert any valid icon (data URI or https URL) into a canonical base64 data URI for native storage and CSP-safe UI display. */
+export async function inlineIconValue(icon, site, opts = {}) {
+  const valid = validateIconValue(icon)
+  if (!valid) return ""
+  if (/^data:image\//i.test(valid)) {
+    return decodeDataImageUri(valid) ?? ""
+  }
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== "function") return ""
+  let siteUrl
+  try {
+    siteUrl = site ? new URL(`${normalizeSite(site)}/`) : new URL(valid)
+  } catch {
+    try { siteUrl = new URL(valid) } catch { return "" }
+  }
+  const budget = makeBudgetSignal(opts.signal, opts.timeoutMs)
+  try {
+    const resolved = await resolveCandidate(valid, siteUrl, { fetchImpl, signal: budget.signal })
+    return /^data:image\//i.test(resolved) ? resolved : ""
+  } catch {
+    return ""
+  } finally {
+    budget.cleanup()
   }
 }
 

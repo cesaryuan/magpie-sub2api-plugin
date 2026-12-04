@@ -434,8 +434,13 @@ body {
 .site-avatar img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
+}
+
+.site-avatar.has-img {
+  background: var(--s2a-pill);
+  padding: 2px;
 }
 
 .site-avatar.tone-0 { background: #dbeafe; color: #1d4ed8; }

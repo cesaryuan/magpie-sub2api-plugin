@@ -38,7 +38,7 @@ async function readInput(request) {
 }
 
 /** Serve the sync settings and the authenticated preview/apply endpoints. */
-export function createNativeSettings({ key, expires, list, prepare, apply, applied }) {
+export function createNativeSettings({ key, expires, list, siteMetaList, prepare, apply, applied }) {
   const plans = new Map()
   return createServer(async (request, response) => {
     const origin = request.headers.origin
@@ -74,7 +74,7 @@ export function createNativeSettings({ key, expires, list, prepare, apply, appli
       response.end(JSON.stringify(value))
     }
 
-    if (!["/api/accounts", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
+    if (!["/api/accounts", "/api/site-meta", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
     response.setHeader("Access-Control-Allow-Origin", "null")
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
@@ -89,6 +89,9 @@ export function createNativeSettings({ key, expires, list, prepare, apply, appli
 
     try {
       if (route === "/api/accounts" && request.method === "GET") return json(200, list())
+      if (route === "/api/site-meta" && request.method === "GET") {
+        return json(200, typeof siteMetaList === "function" ? await siteMetaList() : { sites: [] })
+      }
       if (request.method !== "POST") return json(405, { error: "请求方式不受支持" })
       const input = await readInput(request)
       const now = Date.now()

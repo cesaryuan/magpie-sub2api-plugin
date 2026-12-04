@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
-import { cleanSiteName, compactPersistedIcon, validateIconValue } from "./icon.mjs"
+import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue } from "./icon.mjs"
 import {
   applyNativeProviders, existingNativeModes, existingNativeProviderIds, planNativeProviders, restoreNativeProviders, verifyNativePlan,
 } from "./native-providers.mjs"
@@ -53,7 +53,7 @@ function referencesFor(dir, plan) {
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
   input, slots, readKeys, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
-  credentialsChanged, credentialUpdate, siteMeta, globalNativeDefaults = {}, fetchNativeModels,
+  credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, fetchNativeModels,
 }) {
   const dir = input.directory
   const slotById = new Map(slots.map((slot) => [slot.id, slot]))
@@ -123,11 +123,30 @@ export function createAccountSettings({
       slots.find((slot) => slot.site === site) || slots.find((slot) => !slot.site)
   }
 
-  /** Return only account labels, URLs and modes for display. */
+  /** Return account labels, modes, and cached site names/icons for immediate UI rendering. */
   function list() {
     const found = state()
+    let metaPending = false
+    const configuredSites = slots.filter((slot) => slot.site).map((slot) => {
+      const cached = typeof readCachedSiteMeta === "function" ? readCachedSiteMeta(slot.site) : { icon: "", siteName: "", stale: true }
+      const customIcon = validateIconValue(slot.icon)
+      const siteName = cleanSiteName(cached.siteName)
+      const rawIcon = customIcon || validateIconValue(cached.icon)
+      const icon = /^data:image\//i.test(rawIcon) ? rawIcon : ""
+      if (slot.autoIcon !== false && ((!siteName || !icon) || (customIcon && !icon))) {
+        metaPending = true
+      }
+      return {
+        id: slot.id,
+        name: slot.name,
+        site: slot.site,
+        ...(siteName ? { siteName } : {}),
+        ...(icon ? { icon } : {}),
+      }
+    })
     return {
-      sites: slots.filter((slot) => slot.site).map(({ id, name, site }) => ({ id, name, site })),
+      sites: configuredSites,
+      metaPending,
       accounts: [...found.accounts].map(([id, account]) => {
         const { site, email, entries } = account
         const session = entries.find((entry) => entry.configured) || entries[0]
@@ -142,12 +161,48 @@ export function createAccountSettings({
         const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase(), lookupOpts)
         if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
         const remembered = meta(session.auth, "sub2apiMode")
+        const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
+        const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
         return {
           id, site, modes, nativeIds, mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
-          label: formatAccountLabel(email, site, cleanSiteName(meta(session.auth, "siteName"))),
+          label: formatAccountLabel(email, site, acctSiteName),
+          ...(acctSiteName ? { siteName: acctSiteName } : {}),
+          ...(/^data:image\//i.test(acctIcon) ? { icon: acctIcon } : {}),
         }
       }),
     }
+  }
+
+  /** Fetch missing site names and CSP-safe data-URI icons in parallel for the settings UI. */
+  async function fetchSiteMetaList() {
+    const signal = AbortSignal.timeout(6_000)
+    const targets = slots.filter((slot) => slot.site)
+    const results = await Promise.all(targets.map(async (slot) => {
+      const cached = typeof readCachedSiteMeta === "function" ? readCachedSiteMeta(slot.site) : { icon: "", siteName: "", stale: true }
+      let siteName = cleanSiteName(cached.siteName)
+      let icon = validateIconValue(slot.icon) || validateIconValue(cached.icon)
+      if (siteMeta && slot.autoIcon !== false && (!siteName || !icon)) {
+        try {
+          const found = await siteMeta(slot.site, { signal, enabled: true })
+          siteName ||= cleanSiteName(found?.siteName)
+          icon ||= validateIconValue(found?.icon)
+        } catch {}
+      }
+      if (icon && !/^data:image\//i.test(icon)) {
+        try {
+          icon = await inlineIconValue(icon, slot.site, { signal, timeoutMs: 4_000 })
+        } catch {
+          icon = ""
+        }
+      }
+      return {
+        id: slot.id,
+        site: slot.site,
+        ...(siteName ? { siteName } : {}),
+        ...(/^data:image\//i.test(icon) ? { icon } : {}),
+      }
+    }))
+    return { sites: results }
   }
 
   /** Persist credentials through Magpie's own auth store and change notification. */
@@ -221,10 +276,20 @@ export function createAccountSettings({
     }
     let siteName = cleanSiteName(meta(result.auth, "siteName"))
     let icon = validateIconValue(slot?.icon) || validateIconValue(meta(result.auth, "siteIcon"))
+    if (typeof readCachedSiteMeta === "function" && (!siteName || !icon)) {
+      const cached = readCachedSiteMeta(site)
+      siteName ||= cleanSiteName(cached.siteName)
+      icon ||= validateIconValue(cached.icon)
+    }
     if (siteMeta && slot?.autoIcon !== false && (!siteName || !icon)) {
       const appearance = await siteMeta(site, { signal, enabled: true })
       siteName ||= cleanSiteName(appearance.siteName)
       icon ||= validateIconValue(appearance.icon)
+    }
+    // Ensure native cards receive a canonical base64 data URI even if the icon came from an https:// URL or URL-encoded SVG.
+    if (icon) {
+      const inlined = await inlineIconValue(icon, site, { signal, timeoutMs: 4_000 })
+      if (inlined) icon = inlined
     }
     const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
     const metadata = { ...result.auth.metadata, site, loginEmail: email, sub2apiMode: mode,
@@ -329,5 +394,5 @@ export function createAccountSettings({
     return task
   }
 
-  return { list, prepare, apply }
+  return { list, siteMetaList: fetchSiteMetaList, prepare, apply }
 }

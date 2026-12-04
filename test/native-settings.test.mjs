@@ -287,3 +287,83 @@ test("legacy GUID native cards and legacy #id key labels seamlessly migrate on s
   assert.equal(saved.providers[0].keyName, "Main · k1 · #88")
   assert.deepEqual(saved.providers[0].models, ["claude-sonnet-4-5"])
 })
+
+test("site (merged) mode writes icon files for base64 and URL-encoded SVG icons and backfills missing icons on sync", (t) => {
+  const { configDir, file } = fixture(t)
+  const site = "https://icon-site.example.test"
+  const identity = "icon@example.test"
+  const svgIcon = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>')
+
+  // Create site (merged) card with URL-encoded SVG icon
+  const plan = planNativeProviders({
+    configDir, site, identity, name: "IconRelay",
+    icon: svgIcon,
+    keys: [GROUP_ONE, GROUP_TWO],
+    mode: "site", slotId: "sub2api-iconrelay", slotPinned: true,
+  })
+  applyNativeProviders(configDir, plan)
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(saved.length, 1)
+  assert.match(saved[0].icon, /^file:[0-9a-f]{16}\.svg$/)
+  const iconFile = path.join(configDir, "icons", saved[0].icon.slice(5))
+  assert.equal(fs.existsSync(iconFile), true)
+
+  // If an existing card had no icon, syncing with an icon backfills it
+  saved[0].icon = ""
+  fs.writeFileSync(file, JSON.stringify({ providers: saved }))
+  const backfillPlan = planNativeProviders({
+    configDir, site, identity, name: "IconRelay",
+    icon: svgIcon,
+    keys: [GROUP_ONE, GROUP_TWO],
+    mode: "site", slotId: "sub2api-iconrelay", slotPinned: true,
+    knownCards: plan.nativeCards,
+  })
+  applyNativeProviders(configDir, backfillPlan)
+  const backfilled = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.match(backfilled[0].icon, /^file:[0-9a-f]{16}\.svg$/)
+})
+
+test("settings service exposes /api/site-meta and list() includes cached siteName and data-URI icon", async (t) => {
+  const { configDir } = fixture(t)
+  const svgData = "data:image/svg+xml;base64," + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>').toString("base64")
+  let fetched = false
+  const settings = createAccountSettings({
+    input: { directory: configDir },
+    slots: [{ id: "sub2api-demo", name: "demo.example.test", explicitName: false, site: "https://demo.example.test" }],
+    readCachedSiteMeta: () => (fetched ? { siteName: "Demo Relay", icon: svgData, stale: false } : { siteName: "", icon: "", stale: true }),
+    siteMeta: async () => {
+      fetched = true
+      return { siteName: "Demo Relay", icon: svgData }
+    },
+    async readKeys(auth) { return { auth, keys: [] } },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(a) { return a.metadata?.loginEmail || "" },
+    formatAccountLabel(e, s) { return `${e} · ${s}` },
+  })
+
+  const initial = settings.list()
+  assert.equal(initial.metaPending, true)
+  assert.equal(initial.sites[0].siteName, undefined)
+
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    ...settings,
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  const res = await fetch(base + "site-meta", {
+    headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+  })
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.equal(body.sites[0].siteName, "Demo Relay")
+  assert.equal(body.sites[0].icon, svgData)
+
+  const after = settings.list()
+  assert.equal(after.metaPending, false)
+  assert.equal(after.sites[0].siteName, "Demo Relay")
+  assert.equal(after.sites[0].icon, svgData)
+})

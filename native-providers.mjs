@@ -100,9 +100,25 @@ function commitProviders(file, snapshot, bytes) {
 
 /** Derive an icon reference for the preview without writing to the icon directory. */
 function inlineIcon(icon) {
-  const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/=]+)$/i.exec(icon ?? "")
-  if (!match || match[1].length > Math.ceil((1 << 20) / 3) * 4) return null
-  const bytes = Buffer.from(match[1], "base64")
+  if (typeof icon !== "string" || !/^data:image\//i.test(icon)) return null
+  const comma = icon.indexOf(",")
+  if (comma < 0) return null
+  const header = icon.slice(5, comma)
+  const payload = icon.slice(comma + 1)
+  let bytes
+  try {
+    if (/;base64$/i.test(header)) {
+      const clean = payload.replace(/\s+/g, "")
+      if (!clean || clean.length > Math.ceil((1 << 20) / 3) * 4) return null
+      bytes = Buffer.from(clean, "base64")
+    } else {
+      if (!payload || payload.length > (1 << 20)) return null
+      bytes = Buffer.from(decodeURIComponent(payload), "utf8")
+    }
+  } catch {
+    return null
+  }
+  if (!bytes.length || bytes.length > (1 << 20)) return null
   const ext = ICON_TYPES[detectImageMime(bytes)]
   return ext ? { name: `${digest(bytes).slice(0, 16)}.${ext}`, bytes } : null
 }
@@ -461,6 +477,10 @@ export function planNativeProviders({
       for (const key of target.keys) {
         for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
       }
+      if (!provider.icon && picture) {
+        provider.icon = `file:${picture.name}`
+        addedNative = true
+      }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: true, fetchedModels: target.fetchedModels, site,
@@ -485,6 +505,10 @@ export function planNativeProviders({
       }
       for (const key of target.keys) {
         for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
+      }
+      if (!provider.icon && picture) {
+        provider.icon = `file:${picture.name}`
+        addedNative = true
       }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {

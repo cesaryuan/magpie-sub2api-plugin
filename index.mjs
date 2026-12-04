@@ -925,7 +925,7 @@ function readCachedSiteMeta(dir, site) {
     return {
       icon: mem.icon || "",
       siteName: mem.siteName || "",
-      stale: now - mem.at >= SITE_META_CACHE_TTL,
+      stale: now - mem.at >= SITE_META_CACHE_TTL || (!mem.fetched && (!mem.icon || !mem.siteName)),
     }
   }
   if (!nonEmpty(dir)) return { icon: "", siteName: "", stale: true }
@@ -937,15 +937,18 @@ function readCachedSiteMeta(dir, site) {
     const siteName = cleanSiteName(entry.siteName)
     const at = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry.at : 0
     if (icon || siteName) {
-      siteMetaCache.set(canonical, { icon, siteName, at })
+      const complete = Boolean(icon && siteName)
+      siteMetaCache.set(canonical, { icon, siteName, at, fetched: complete })
       while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
-      return { icon, siteName, stale: now - at >= SITE_META_DISK_TTL }
+      return { icon, siteName, stale: !complete || now - at >= SITE_META_DISK_TTL }
     }
   }
 
   // Warm seed from already signed-in accounts in plugin-auth.json (0ms, avoids cold network fetch after plugin updates)
   const auths = readJsonObjectBestEffort(path.join(dir, "plugin-auth.json"))
   if (auths) {
+    let bestIcon = ""
+    let bestName = ""
     for (const auth of Object.values(auths)) {
       if (!isObject(auth)) continue
       const authSite = meta(auth, "site")
@@ -953,13 +956,15 @@ function readCachedSiteMeta(dir, site) {
       let normalized
       try { normalized = normalizeSite(authSite) } catch { continue }
       if (normalized !== canonical) continue
-      const icon = validateIconValue(meta(auth, "siteIcon"))
-      const siteName = cleanSiteName(meta(auth, "siteName"))
-      if (icon || siteName) {
-        siteMetaCache.set(canonical, { icon, siteName, at: now })
-        while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
-        return { icon, siteName, stale: !icon || !siteName }
-      }
+      bestIcon ||= validateIconValue(meta(auth, "siteIcon"))
+      bestName ||= cleanSiteName(meta(auth, "siteName"))
+      if (bestIcon && bestName) break
+    }
+    if (bestIcon || bestName) {
+      const complete = Boolean(bestIcon && bestName)
+      siteMetaCache.set(canonical, { icon: bestIcon, siteName: bestName, at: now, fetched: complete })
+      while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+      return { icon: bestIcon, siteName: bestName, stale: !complete }
     }
   }
   return { icon: "", siteName: "", stale: true }
@@ -1000,7 +1005,7 @@ async function ensureSiteMeta(site, { signal, enabled = false, dir = "" } = {}) 
   try { canonical = normalizeSite(site) } catch { return { icon: "", siteName: "" } }
   const now = Date.now()
   const cached = siteMetaCache.get(canonical)
-  if (cached && now - cached.at < SITE_META_CACHE_TTL) {
+  if (cached && now - cached.at < SITE_META_CACHE_TTL && (cached.fetched || (cached.icon && cached.siteName))) {
     return { icon: cached.icon, siteName: cached.siteName }
   }
   const inFlight = siteMetaFlights.get(canonical)
@@ -1011,12 +1016,23 @@ async function ensureSiteMeta(site, { signal, enabled = false, dir = "" } = {}) 
   }
   const task = (async () => {
     const found = await discoverSiteIcon(canonical, { signal })
+    const merged = {
+      icon: found.icon || cached?.icon || "",
+      siteName: found.siteName || cached?.siteName || "",
+    }
     const savedAt = Date.now()
-    siteMetaCache.delete(canonical)
-    siteMetaCache.set(canonical, { icon: found.icon, siteName: found.siteName, at: savedAt })
-    while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
-    if (dir) persistSiteMeta(dir, canonical, found)
-    return found
+    if (merged.icon || merged.siteName || !signal?.aborted) {
+      siteMetaCache.delete(canonical)
+      siteMetaCache.set(canonical, {
+        icon: merged.icon,
+        siteName: merged.siteName,
+        at: savedAt,
+        fetched: Boolean(merged.icon && merged.siteName) || !signal?.aborted,
+      })
+      while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+    }
+    if (dir) persistSiteMeta(dir, canonical, merged)
+    return merged
   })()
   siteMetaFlights.set(canonical, task)
   try {
@@ -1681,6 +1697,7 @@ async function nativeSettings(input, options, slots) {
     globalNativeDefaults,
     fetchNativeModels,
     siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
+    readCachedSiteMeta: (site) => readCachedSiteMeta(input.directory, site),
     /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */
     async readKeys(auth, opts) {
       const result = await syncPanelKeys(auth, { ...opts, flights, enrichGroups: true })
@@ -1713,14 +1730,16 @@ async function nativeSettings(input, options, slots) {
 export default async function Sub2APIPlugin(input, options) {
   const slots = resolveProviderSlots(options)
   await nativeSettings(input, options, slots)
-  // Pre-warm uncached nameless sites in parallel so subsequent slot exports never wait serially.
+  // Pre-warm uncached sites in parallel (non-blocking) so both slot names and icons load quickly.
   if (autoSiteMetaEnabled(input, options)) {
     const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(SITE_META_BOOT_TIMEOUT) : undefined
     for (const slot of slots) {
-      if (!slot.site || slot.explicitName || slot.autoIcon === false) continue
+      if (!slot.site || slot.autoIcon === false) continue
       const cached = readCachedSiteMeta(input?.directory, slot.site)
       if (!cached.siteName) {
         void ensureSiteMeta(slot.site, { signal: bootSignal, enabled: true, dir: input?.directory }).catch(() => {})
+      } else if (!cached.icon && nonEmpty(input?.directory)) {
+        void ensureSiteMeta(slot.site, { enabled: true, dir: input.directory }).catch(() => {})
       }
     }
   }
