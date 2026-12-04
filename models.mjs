@@ -98,6 +98,15 @@ export function isImageOnlyModel(item) {
   return false
 }
 
+/** Return true for chat-capable models (excluding image-only, video, embedding, rerank, and audio utility models). */
+export function isChatModelItem(item) {
+  const id = typeof item === "string" ? item.trim() : typeof item?.id === "string" ? item.id.trim() : ""
+  if (!id || BLOCKED_IDS.has(id)) return false
+  if (isVideoModelId(id) || isNonImageUtilityId(id)) return false
+  if (isImageOnlyModel(item)) return false
+  return true
+}
+
 function encodeId(value) {
   return encodeURIComponent(String(value))
 }

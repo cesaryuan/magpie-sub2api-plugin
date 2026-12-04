@@ -169,3 +169,121 @@ test("switching a shared plugin login rolls back when removing the old login fai
   assert.equal(providers.find((provider) => provider.anthropic === SITE).key, GROUP_ONE.key)
   assert.equal(listed.nativeIds[0], providers.find((provider) => provider.anthropic === SITE).id)
 })
+
+test("native providers use concise IDs, trailing #id key labels, group rate+key names, default unlisted & all models, and site>global config", async (t) => {
+  const { configDir, file } = fixture(t)
+  const keys = [
+    { id: 12, name: "cc-main", key: "sk-claude-12", groupId: 7, groupName: "Claude", rateMultiplier: 0.5, protocol: "anthropic" },
+    { id: 45, name: "codex-work", key: "sk-codex-45", groupId: 9, groupName: "Codex", rateMultiplier: 1.5, protocol: "responses" },
+  ]
+  const modelsByTarget = new Map([
+    ["group:7", ["claude-sonnet-4-5", "claude-opus-4-5"]],
+    ["group:9", ["gpt-5.2", "gpt-5.3-codex"]],
+  ])
+
+  // Global config sets topUpRate + proxy + routing; Site config overrides topUpRate + unlisted + maxConcurrency
+  const plan = planNativeProviders({
+    configDir,
+    site: "https://wyz.example.test",
+    identity: "user@example.test",
+    name: "WYZ",
+    keys,
+    mode: "group",
+    slotId: "sub2api-wyz",
+    slotPinned: true,
+    nativeConfig: {
+      global: { topUpRate: 0.14, rateReadHours: 6, proxy: "direct", routing: "rotate", headers: { "X-Global": "1" }, contexts: "128k" },
+      site: { topUpRate: 0.07, maxConcurrency: 4, extraBody: { service_tier: "default" }, replyHeaders: ["X-Trace-Id"] },
+    },
+    modelsByTarget,
+  })
+  applyNativeProviders(configDir, plan)
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(saved.length, 2)
+
+  // Short IDs: <slotId>-<keyId>
+  assert.deepEqual(saved.map((p) => p.id), ["sub2api-wyz-12", "sub2api-wyz-45"])
+  // Group display names include rate multiplier and key name
+  assert.deepEqual(saved.map((p) => p.name), ["WYZ · Claude · 0.5x · cc-main", "WYZ · Codex · 1.5x · codex-work"])
+  // Key labels place #id at the end
+  assert.equal(saved[0].keyName, "Claude · cc-main · #12")
+  assert.equal(saved[1].keyName, "Codex · codex-work · #45")
+  // Built-in defaults: unlisted = true ("只通过路由分组使用"), models = all fetched chat models
+  assert.equal(saved[0].unlisted, true)
+  assert.deepEqual(saved[0].models, ["claude-sonnet-4-5", "claude-opus-4-5"])
+  assert.deepEqual(saved[0].pickedFrom, ["claude-sonnet-4-5", "claude-opus-4-5"])
+  assert.deepEqual(saved[1].models, ["gpt-5.2", "gpt-5.3-codex"])
+  // Site overrides Global (topUpRate = 0.07 wins over 0.14), while inheriting untouched Global fields
+  assert.equal(saved[0].topUpRate, 0.07)
+  assert.equal(saved[0].rateReadHours, 6)
+  assert.equal(saved[0].maxConcurrency, 4)
+  assert.equal(saved[0].proxy, "direct")
+  assert.equal(saved[0].routing, "rotate")
+  assert.deepEqual(saved[0].headers, { "X-Global": "1" })
+  assert.deepEqual(saved[0].contexts, { "*": 128000 })
+  assert.deepEqual(saved[0].extraBody, { service_tier: "default" })
+  assert.deepEqual(saved[0].replyHeaders, ["X-Trace-Id"])
+
+  // Site (merged) mode uses the site's provider ID directly
+  const sitePlan = planNativeProviders({
+    configDir,
+    site: "https://wyz.example.test",
+    identity: "user@example.test",
+    name: "WYZ",
+    keys,
+    mode: "site",
+    exclusive: true,
+    slotId: "sub2api-wyz",
+    slotPinned: true,
+    knownCards: plan.nativeCards,
+    nativeConfig: { global: { unlisted: false }, site: {} },
+    modelsByTarget: new Map([["site", ["claude-sonnet-4-5", "gpt-5.2"]]]),
+  })
+  applyNativeProviders(configDir, sitePlan)
+  const merged = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].id, "sub2api-wyz")
+  assert.equal(merged[0].unlisted, undefined) // global explicitly set unlisted: false
+  assert.deepEqual(merged[0].models, ["claude-sonnet-4-5", "gpt-5.2"])
+  assert.equal(merged[0].keyName, "Claude · cc-main · #12")
+  assert.equal(merged[0].keys[0].name, "Codex · codex-work · #45")
+})
+
+test("legacy GUID native cards and legacy #id key labels seamlessly migrate on sync while keeping old ID in was", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const digest = (v) => createHash("sha256").update(v).digest("hex").slice(0, 20)
+  const { configDir, file } = fixture(t)
+  const site = "https://legacy.example.test"
+  const identity = "legacy@example.test"
+  const legacySiteId = `native-sub2api-${digest(JSON.stringify([site, identity]))}`
+  const legacyGroupId = `${legacySiteId}-g-${digest("group:5")}`
+
+  fs.writeFileSync(file, JSON.stringify({
+    providers: [{
+      id: legacyGroupId,
+      name: "Legacy · Main",
+      website: site,
+      baseAPI: "anthropic",
+      anthropic: site,
+      balanceURL: `${site}/v1/usage`,
+      key: "sk-88",
+      keyName: "#88 · Main · k1",
+      models: ["claude-sonnet-4-5"],
+    }],
+    order: [legacyGroupId],
+  }))
+
+  const nextPlan = planNativeProviders({
+    configDir, site, identity, name: "Legacy",
+    keys: [{ id: 88, name: "k1", key: "sk-88", groupId: 5, groupName: "Main", protocol: "anthropic" }],
+    mode: "group", slotId: "sub2api-legacy", slotPinned: true,
+  })
+  applyNativeProviders(configDir, nextPlan)
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.equal(saved.providers.length, 1)
+  assert.equal(saved.providers[0].id, "sub2api-legacy-88")
+  assert.deepEqual(saved.providers[0].was, [legacyGroupId])
+  assert.deepEqual(saved.order, ["sub2api-legacy-88"])
+  assert.equal(saved.providers[0].keyName, "Main · k1 · #88")
+  assert.deepEqual(saved.providers[0].models, ["claude-sonnet-4-5"])
+})

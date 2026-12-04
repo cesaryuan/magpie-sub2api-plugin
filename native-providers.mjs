@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { detectImageMime } from "./icon.mjs"
+import { formatRateMultiplier } from "./models.mjs"
+import { applyNativeConfigToProvider, resolveNativeConfig } from "./native-config.mjs"
 
 const ENDPOINTS = { chat: "/v1", responses: "/v1", anthropic: "", gemini: "/v1beta" }
 const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/x-icon": "ico", "image/svg+xml": "svg" }
@@ -9,6 +11,35 @@ const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif"
 /** Hash stable source identifiers without putting account names in provider IDs. */
 function digest(value) {
   return createHash("sha256").update(value).digest("hex").slice(0, 20)
+}
+
+/** Sanitize a provider ID segment into Magpie's safe slug alphabet. */
+function sanitizeIdPart(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_.]+|[-_.]+$/g, "")
+}
+
+/** Derive a concise base provider ID for native cards on this site. */
+export function nativeBaseId(site, slotId = "", slotPinned = false) {
+  const cleanSlot = sanitizeIdPart(slotId)
+  if (cleanSlot && (cleanSlot !== "sub2api" || slotPinned)) {
+    return cleanSlot.slice(0, 48).replace(/[-_.]+$/, "") || "sub2api"
+  }
+  let host = ""
+  try {
+    host = new URL(site).hostname.toLowerCase().replace(/^(?:www|api)\./, "")
+  } catch {}
+  const hostSlug = sanitizeIdPart(host).slice(0, 36).replace(/[-_.]+$/, "") || "site"
+  return `sub2api-${hostSlug}`
+}
+
+/** Distinguish user-owned native records from the plugin's settings-only record. */
+function isNativeProvider(provider) {
+  return Boolean(provider && (provider.vertex || provider.decide || Object.keys(ENDPOINTS).some((proto) => provider[proto])))
 }
 
 /** Resolve a file symlink so the atomic replacement leaves a portable config link intact. */
@@ -107,7 +138,7 @@ function belongsToSite(provider, site) {
 }
 
 /** Group by upstream group ID so renaming a group does not create a second native card. */
-function groupKeys(keys) {
+export function groupKeys(keys) {
   const groups = new Map()
   for (const key of keys) {
     const group = key.groupId == null ? "ungrouped" : `group:${key.groupId}`
@@ -117,9 +148,44 @@ function groupKeys(keys) {
   return groups
 }
 
-/** Use the native label when a user has named this key, else use the upstream metadata. */
+/** Pick the primary Key ID for a group (lowest numeric ID first for stability across quota changes). */
+function primaryKeyId(members) {
+  const sorted = members.slice().sort((a, b) => {
+    const an = Number(a.id), bn = Number(b.id)
+    if (Number.isFinite(an) && Number.isFinite(bn) && an !== bn) return an - bn
+    return String(a.id ?? "").localeCompare(String(b.id ?? ""))
+  })
+  return sanitizeIdPart(sorted[0]?.id) || digest(JSON.stringify(sorted.map((k) => k.id))).slice(0, 8)
+}
+
+/** Build the display name for a group-mode native provider, including rate multiplier and key name(s). */
+function groupCardName(siteName, group, members) {
+  const label = members.find((key) => key.groupName)?.groupName ||
+    (group === "ungrouped" ? "未分组" : `分组 ${members[0].groupId}`)
+  const rate = formatRateMultiplier(members.find((key) => key.rateMultiplier !== undefined)?.rateMultiplier)
+  const keyNames = [...new Set(members.map((key) => String(key.name ?? "").trim()).filter(Boolean))]
+  const keyPart = keyNames.length
+    ? keyNames.slice(0, 2).join("/") + (keyNames.length > 2 ? ` 等${keyNames.length}个` : "")
+    : ""
+  return [siteName, label, rate, keyPart].filter(Boolean).join(" · ")
+}
+
+/** Format an auto-generated key label with the upstream Key ID (#id) placed at the end. */
+function autoKeyLabel(source) {
+  const idTag = source.id != null && source.id !== "" ? `#${source.id}` : ""
+  return [source.groupName, source.name, idTag].filter(Boolean).join(" · ").slice(0, 120)
+}
+
+/** Legacy auto-generated key label format (`#id · group · name`) so sync can seamlessly upgrade it. */
+function legacyAutoKeyLabel(source) {
+  const idTag = source.id != null && source.id !== "" ? `#${source.id}` : ""
+  return [idTag, source.groupName, source.name].filter(Boolean).join(" · ").slice(0, 120)
+}
+
+/** Use the native label when a user has manually named this key, else use the upstream metadata with #id at the end. */
 function keyLabel(prior, source) {
-  return prior?.name || [`#${source.id}`, source.groupName, source.name].filter(Boolean).join(" · ").slice(0, 120)
+  if (prior?.name && prior.name !== legacyAutoKeyLabel(source)) return prior.name
+  return autoKeyLabel(source)
 }
 
 /** Replace the synchronized keys while keeping a surviving primary and its native settings. */
@@ -164,57 +230,207 @@ function card(provider) {
   return { id: provider.id, name: provider.name || provider.id }
 }
 
-/** Identify the site's saved cards, including cards renamed in Magpie. */
-function nativeRecords(data, site, identity, verify = false) {
-  const siteId = `native-sub2api-${digest(JSON.stringify([site, identity]))}`
-  const groupPrefix = `${siteId}-g-`
-  const records = new Map()
-  /** Recognize a saved identifier from either mode. */
-  const modeOf = (id) => {
-    if (id === siteId) return "site"
-    if (typeof id === "string" && id.startsWith(groupPrefix) && /^[a-f0-9]{20}$/.test(id.slice(groupPrefix.length))) return "group"
-    return undefined
+/** Collect all IDs currently occupied by active (non-removed) providers. */
+function pickAvailableId(preferred, providers, removedProviders, selfProvider = null) {
+  const used = new Set()
+  for (const p of providers) {
+    if (!p || p === selfProvider || removedProviders.has(p)) continue
+    if (p.id) used.add(p.id)
   }
-  for (const provider of data.providers) {
-    if (!provider) continue
-    const id = [provider.id, ...(provider.was ?? [])].find(modeOf)
-    if (!id) continue
-    if (verify && (records.has(id) || !belongsToSite(provider, site))) {
-      throw new Error(`原生供应商 ${id} 的地址或标识已变更，请检查 Magpie 中的配置`)
+  if (!used.has(preferred)) return preferred
+  for (let n = 2; ; n++) {
+    const candidate = `${preferred}-${n}`
+    if (!used.has(candidate)) return candidate
+  }
+}
+
+/** Identify the account's saved native cards, including renamed cards and legacy GUID cards. */
+function nativeRecords(data, site, identity, {
+  verify = false, slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, keys = null,
+} = {}) {
+  const baseId = nativeBaseId(site, slotId, slotPinned)
+  const legacySiteId = `native-sub2api-${digest(JSON.stringify([site, identity]))}`
+  const legacyGroupPrefix = `${legacySiteId}-g-`
+  const trackedSiteId = typeof knownCards?.site === "string" && knownCards.site ? knownCards.site : ""
+  const trackedGroupById = new Map()
+  if (knownCards?.groups && typeof knownCards.groups === "object") {
+    for (const [groupKey, cardId] of Object.entries(knownCards.groups)) {
+      if (typeof cardId === "string" && cardId) trackedGroupById.set(cardId, groupKey)
     }
-    records.set(id, { provider, mode: modeOf(id) })
   }
-  return { siteId, groupPrefix, records }
+  const hasKnownTracking = Boolean(trackedSiteId || trackedGroupById.size)
+  const otherIds = otherKnownIds instanceof Set ? otherKnownIds : new Set()
+  const keyIdSet = Array.isArray(keys) ? new Set(keys.map((k) => sanitizeIdPart(k.id)).filter(Boolean)) : null
+
+  const records = []
+  const seenProviders = new Set()
+  const seenMatchedIds = new Set()
+
+  const matchLegacy = (id) => {
+    if (id === legacySiteId) return { mode: "site", matchedId: id, legacy: true }
+    if (typeof id === "string" && id.startsWith(legacyGroupPrefix) && /^[a-f0-9]{20}$/.test(id.slice(legacyGroupPrefix.length))) {
+      return { mode: "group", matchedId: id, legacy: true, legacyDigest: id.slice(legacyGroupPrefix.length) }
+    }
+    return null
+  }
+
+  for (const provider of data.providers) {
+    if (!provider || !isNativeProvider(provider) || seenProviders.has(provider)) continue
+    const allIds = [provider.id, ...(provider.was ?? [])].filter((id) => typeof id === "string" && id)
+    if (allIds.some((id) => otherIds.has(id))) continue
+
+    let found = null
+    // 1. Tracked card IDs persisted in account metadata
+    if (trackedSiteId && allIds.includes(trackedSiteId)) {
+      found = { mode: "site", matchedId: trackedSiteId, legacy: false }
+    }
+    if (!found) {
+      for (const id of allIds) {
+        if (trackedGroupById.has(id)) {
+          found = { mode: "group", matchedId: id, legacy: false, groupKey: trackedGroupById.get(id) }
+          break
+        }
+      }
+    }
+    // 2. Legacy GUID card IDs (for seamless backward compatibility & migration)
+    if (!found) {
+      for (const id of allIds) {
+        const leg = matchLegacy(id)
+        if (leg) { found = leg; break }
+      }
+    }
+    // 3. Short deterministic IDs for this site (stateless calls or matching current key IDs)
+    if (!found && belongsToSite(provider, site)) {
+      if (allIds.includes(baseId) && !hasKnownTracking) {
+        found = { mode: "site", matchedId: baseId, legacy: false }
+      } else {
+        const prefix = `${baseId}-`
+        for (const id of allIds) {
+          if (!id.startsWith(prefix)) continue
+          const suffix = id.slice(prefix.length)
+          if (!suffix || !/^[a-z0-9._-]+$/.test(suffix)) continue
+          if (!hasKnownTracking || keyIdSet?.has(suffix)) {
+            found = { mode: "group", matchedId: id, legacy: false, keySlug: suffix }
+            break
+          }
+        }
+      }
+    }
+
+    if (!found) continue
+    if (verify && (seenMatchedIds.has(found.matchedId) || !belongsToSite(provider, site))) {
+      throw new Error(`原生供应商 ${found.matchedId} 的地址或标识已变更，请检查 Magpie 中的配置`)
+    }
+    seenProviders.add(provider)
+    seenMatchedIds.add(found.matchedId)
+    records.push({ provider, ...found })
+  }
+
+  return { baseId, legacySiteId, legacyGroupPrefix, records }
 }
 
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
   configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
+  slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null,
+  nativeConfig = null, modelsByTarget = null,
 }) {
   const file = providerFile(configDir)
   const { bytes, data } = providerSnapshot(file)
   const before = JSON.stringify(data)
-  const { siteId, groupPrefix, records } = nativeRecords(data, site, identity, true)
+  const resolvedConfig = nativeConfig?.effective && nativeConfig?.explicitKeys
+    ? nativeConfig
+    : resolveNativeConfig(nativeConfig?.global, nativeConfig?.site)
+  const { baseId, legacySiteId, legacyGroupPrefix, records } = nativeRecords(data, site, identity, {
+    verify: true, slotId, slotPinned, knownCards, otherKnownIds, keys,
+  })
 
-  const targets = new Map()
+  const changes = { created: [], updated: [], deleted: [] }
+  const removedProviders = new Set()
+  const history = []
+  const references = new Set()
+
+  // Pass 1: retire deleted non-native plugin records first so a new native site card
+  // can cleanly reuse the site's provider ID without colliding with the retiring plugin record.
+  const deferredPluginCards = []
+  for (const pluginCard of pluginCards) {
+    if (pluginCard.action === "deleted" && !pluginCard.accountOnly) {
+      const overlaps = data.providers.some((p) => p?.id === pluginCard.id && isNativeProvider(p))
+      const id = overlaps ? `${pluginCard.id}-plugin` : pluginCard.id
+      const stored = data.providers.find((p) => p?.id === id && !isNativeProvider(p))
+      changes.deleted.push({ ...pluginCard, id })
+      if (stored) removedProviders.add(stored)
+      references.add(id)
+      history.push({ id, name: pluginCard.name, icon: stored?.icon, was: stored?.was, gave: stored?.gave })
+    } else {
+      deferredPluginCards.push(pluginCard)
+    }
+  }
+
+  const targetList = []
   if (mode === "group") {
     for (const [group, members] of groupKeys(keys)) {
-      const label = members.find((key) => key.groupName)?.groupName ||
-        (group === "ungrouped" ? "未分组" : `分组 ${members[0].groupId}`)
-      targets.set(`${groupPrefix}${digest(group)}`, { name: `${name} · ${label}`, keys: members })
+      const keySlug = primaryKeyId(members)
+      const shortId = `${baseId}-${keySlug}`
+      const legacyId = `${legacyGroupPrefix}${digest(group)}`
+      const keySlugs = new Set(members.map((k) => sanitizeIdPart(k.id)).filter(Boolean))
+      const fetchedModels = modelsByTarget instanceof Map ? modelsByTarget.get(group) : modelsByTarget?.[group]
+      targetList.push({
+        targetKey: group,
+        mode: "group",
+        preferredId: shortId,
+        legacyId,
+        keySlugs,
+        name: groupCardName(name, group, members),
+        keys: members,
+        fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
+      })
     }
   } else if (mode === "site" && keys.length) {
-    targets.set(siteId, { name, keys })
+    const fetchedModels = modelsByTarget instanceof Map ? modelsByTarget.get("site") : modelsByTarget?.site
+    targetList.push({
+      targetKey: "site",
+      mode: "site",
+      preferredId: baseId,
+      legacyId: legacySiteId,
+      keySlugs: null,
+      name,
+      keys,
+      fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
+    })
   }
-  const changes = { created: [], updated: [], deleted: [] }
+
+  const matchedRecords = new Set()
+  const nextKnownGroups = {}
+  let nextKnownSite = ""
   const picture = inlineIcon(icon)
   let addedNative = false
-  for (const [id, target] of targets) {
-    let provider = records.get(id)?.provider
+
+  for (const target of targetList) {
+    let record = null
+    if (target.mode === "site") {
+      record = records.find((r) => !matchedRecords.has(r) && r.mode === "site") || null
+    } else {
+      record =
+        records.find((r) => !matchedRecords.has(r) && r.mode === "group" && r.groupKey === target.targetKey) ||
+        records.find((r) => !matchedRecords.has(r) && r.mode === "group" && r.matchedId === target.legacyId) ||
+        records.find((r) => !matchedRecords.has(r) && r.mode === "group" && r.keySlug && target.keySlugs.has(r.keySlug)) ||
+        records.find((r) => {
+          if (matchedRecords.has(r) || r.mode !== "group") return false
+          const allIds = [r.provider.id, ...(r.provider.was ?? [])]
+          return allIds.some((id) => id.startsWith(`${baseId}-`) && target.keySlugs.has(id.slice(baseId.length + 1)))
+        }) ||
+        null
+    }
+
+    let provider = record?.provider || null
+    const isNew = !provider
     const { protocol } = target.keys[0]
-    if (!provider) {
+
+    if (isNew) {
+      const id = pickAvailableId(target.preferredId, data.providers, removedProviders)
       const title = target.name.slice(0, 120)
-      const duplicateName = data.providers.some((item) => item?.name === title)
+      const duplicateName = data.providers.some((item) => item && !removedProviders.has(item) && item.name === title)
       provider = {
         id, name: duplicateName ? `${title} · ${identity}`.slice(0, 160) : title,
         website: site, baseAPI: protocol, balanceURL: `${site}/v1/usage`,
@@ -222,75 +438,112 @@ export function planNativeProviders({
         ...(new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
       }
       if (picture) provider.icon = `file:${picture.name}`
+      for (const key of target.keys) provider[key.protocol] ||= site + ENDPOINTS[key.protocol]
+      replaceKeys(provider, target.keys)
+      applyNativeConfigToProvider(provider, resolvedConfig, {
+        isNew: true, fetchedModels: target.fetchedModels, site,
+      })
       data.providers.push(provider)
       changes.created.push(card(provider))
       addedNative = true
+    } else {
+      matchedRecords.add(record)
+      const old = structuredClone(provider)
+      // Seamlessly migrate un-renamed legacy GUID IDs to the new concise ID, keeping old ID in `was`.
+      if (record.legacy && provider.id === target.legacyId) {
+        const nextId = pickAvailableId(target.preferredId, data.providers, removedProviders, provider)
+        if (nextId !== provider.id) {
+          const oldId = provider.id
+          provider.was = [...new Set([...(provider.was ?? []), oldId])]
+          provider.id = nextId
+          if (Array.isArray(data.order)) {
+            data.order = data.order.map((entry) => (entry === oldId ? nextId : entry))
+          }
+        }
+      }
+      for (const key of target.keys) provider[key.protocol] ||= site + ENDPOINTS[key.protocol]
+      replaceKeys(provider, target.keys)
+      applyNativeConfigToProvider(provider, resolvedConfig, {
+        isNew: false, fetchedModels: target.fetchedModels, site,
+      })
+      if (Object.keys({ ...old, ...provider })
+        .some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
+        changes.updated.push(card(provider))
+      }
     }
-    const old = structuredClone(provider)
-    for (const key of target.keys) provider[key.protocol] ||= site + ENDPOINTS[key.protocol]
-    replaceKeys(provider, target.keys)
-    if (records.has(id) && Object.keys({ ...old, ...provider })
-      .some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
-      changes.updated.push(card(provider))
-    }
+
+    if (target.mode === "site") nextKnownSite = provider.id
+    else nextKnownGroups[target.targetKey] = provider.id
   }
-  const removed = new Set()
-  const history = []
-  const references = new Set()
-  for (const [id, record] of records) {
+
+  for (const record of records) {
+    if (matchedRecords.has(record)) continue
     const { provider, mode: previousMode } = record
-    if (targets.has(id) || (!exclusive && previousMode !== mode)) continue
+    if (!exclusive && previousMode !== mode) {
+      if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
+      else if (previousMode === "group" && record.groupKey) nextKnownGroups[record.groupKey] = provider.id
+      continue
+    }
     if (!prune && previousMode === mode) {
+      if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
+      else if (previousMode === "group" && record.groupKey) nextKnownGroups[record.groupKey] = provider.id
       if (!provider.key && !provider.keys?.length) continue
       replaceKeys(provider, [])
       changes.updated.push({ ...card(provider), cleared: true })
       continue
     }
-    removed.add(provider.id)
-    for (const name of [provider.id, ...(provider.was ?? [])]) references.add(name)
+    removedProviders.add(provider)
+    for (const refName of [provider.id, ...(provider.was ?? [])]) references.add(refName)
     changes.deleted.push(card(provider))
     // Match Magpie's deletion record so old calls stay attributed to the original card.
-    const { id: deletedId, name, icon, was, gave } = provider
-    history.push({ id: deletedId, name, icon, was, gave })
+    const { id: deletedId, name: deletedName, icon: deletedIcon, was, gave } = provider
+    history.push({ id: deletedId, name: deletedName, icon: deletedIcon, was, gave })
   }
-  for (const pluginCard of pluginCards) {
-    // Magpie qualifies a plugin id when a custom provider already uses it.
-    /** Distinguish user-owned native records from the plugin's settings-only record. */
-    const native = (p) => p?.vertex || p?.decide || Object.keys(ENDPOINTS).some((proto) => p?.[proto])
-    const overlaps = data.providers.some((p) => p?.id === pluginCard.id && native(p))
+
+  // Pass 2: record remaining plugin cards (destinations or shared plugin accounts)
+  // after native deletions are decided so overlap detection reflects surviving cards.
+  for (const pluginCard of deferredPluginCards) {
+    const overlaps = data.providers.some((p) => p?.id === pluginCard.id && isNativeProvider(p) && !removedProviders.has(p))
     const id = overlaps ? `${pluginCard.id}-plugin` : pluginCard.id
-    const stored = data.providers.find((p) => p?.id === id && !native(p))
-    const shown = { ...pluginCard, id }
-    changes[pluginCard.action].push(shown)
-    if (pluginCard.action === "deleted" && !pluginCard.accountOnly) {
-      if (stored) removed.add(id)
-      references.add(id)
-      history.push({ id, name: pluginCard.name, icon: stored?.icon, was: stored?.was, gave: stored?.gave })
-    }
+    const stored = data.providers.find((p) => p?.id === id && !isNativeProvider(p) && !removedProviders.has(p))
+    changes[pluginCard.action].push({ ...pluginCard, id })
     if (mode === "plugin" && stored && pluginCard.role === "destination") {
       for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
     }
   }
-  if (removed.size) {
-    data.providers = data.providers.filter((provider) => !removed.has(provider?.id))
-    if (Array.isArray(data.order)) data.order = data.order.filter((id) => !removed.has(id))
+
+  if (removedProviders.size) {
+    data.providers = data.providers.filter((provider) => !removedProviders.has(provider))
+    const survivingIds = new Set(data.providers.map((p) => p?.id).filter(Boolean))
+    if (Array.isArray(data.order)) data.order = data.order.filter((id) => survivingIds.has(id))
   }
-  return { file, bytes, data, history, references, picture: addedNative ? picture : null, changes,
-    configChanged: history.length > 0 || JSON.stringify(data) !== before }
+
+  // If a retired plugin card ID was reused by a new native card in the same plan,
+  // don't drop it from surviving references or history falsely if still active,
+  // though keeping `references` for retired plugin IDs still alerts users to verify picks.
+  const nativeCards = {}
+  if (nextKnownSite) nativeCards.site = nextKnownSite
+  if (Object.keys(nextKnownGroups).length) nativeCards.groups = nextKnownGroups
+
+  return {
+    file, bytes, data, history, references, picture: addedNative ? picture : null, changes,
+    nativeCards,
+    configChanged: history.length > 0 || JSON.stringify(data) !== before,
+  }
 }
 
 /** Look up which previously generated modes still have cards for this account. */
-export function existingNativeModes(configDir, site, identity) {
+export function existingNativeModes(configDir, site, identity, opts = {}) {
   const { data } = providerSnapshot(providerFile(configDir))
-  const { records } = nativeRecords(data, site, identity)
-  return [...new Set([...records.values()].map((record) => record.mode))]
+  const { records } = nativeRecords(data, site, identity, opts)
+  return [...new Set(records.map((record) => record.mode))]
 }
 
 /** Return the current Magpie provider IDs of active (non-disabled) native cards for this account. */
-export function existingNativeProviderIds(configDir, site, identity) {
+export function existingNativeProviderIds(configDir, site, identity, opts = {}) {
   const { data } = providerSnapshot(providerFile(configDir))
-  const { records } = nativeRecords(data, site, identity)
-  return [...records.values()]
+  const { records } = nativeRecords(data, site, identity, opts)
+  return records
     .filter(({ provider }) => provider && !provider.off && !provider.hidden && (provider.key || provider.keys?.length))
     .map(({ provider }) => provider.id)
 }

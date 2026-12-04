@@ -6,6 +6,7 @@ import { cleanSiteName, compactPersistedIcon, validateIconValue } from "./icon.m
 import {
   applyNativeProviders, existingNativeModes, existingNativeProviderIds, planNativeProviders, restoreNativeProviders, verifyNativePlan,
 } from "./native-providers.mjs"
+import { resolveNativeConfig } from "./native-config.mjs"
 
 const ARCHIVE = "native-sub2api-session#"
 
@@ -52,11 +53,44 @@ function referencesFor(dir, plan) {
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
   input, slots, readKeys, makePluginAuth, nativeProtocol, extractRawEmail, formatAccountLabel,
-  credentialsChanged, credentialUpdate, siteMeta,
+  credentialsChanged, credentialUpdate, siteMeta, globalNativeDefaults = {}, fetchNativeModels,
 }) {
   const dir = input.directory
   const slotById = new Map(slots.map((slot) => [slot.id, slot]))
   let applyQueue = Promise.resolve()
+
+  /** Collect persisted native card IDs for one account from its stored auth entries. */
+  function knownCardsFor(entries) {
+    const groups = {}
+    let siteCard = ""
+    for (const entry of entries ?? []) {
+      const saved = meta(entry.auth, "nativeCards")
+      if (!saved || typeof saved !== "object") continue
+      if (!siteCard && typeof saved.site === "string" && saved.site) siteCard = saved.site
+      if (saved.groups && typeof saved.groups === "object") {
+        for (const [k, v] of Object.entries(saved.groups)) {
+          if (typeof v === "string" && v && !groups[k]) groups[k] = v
+        }
+      }
+    }
+    if (!siteCard && !Object.keys(groups).length) return null
+    return { ...(siteCard ? { site: siteCard } : {}), ...(Object.keys(groups).length ? { groups } : {}) }
+  }
+
+  /** Collect tracked native card IDs owned by every OTHER account so IDs never collide or cross-match. */
+  function otherKnownIdsFor(accounts, excludeId) {
+    const ids = new Set()
+    for (const [otherId, acct] of accounts) {
+      if (otherId === excludeId) continue
+      const known = knownCardsFor(acct.entries)
+      if (!known) continue
+      if (known.site) ids.add(known.site)
+      if (known.groups) {
+        for (const id of Object.values(known.groups)) if (id) ids.add(id)
+      }
+    }
+    return ids
+  }
 
   /** Recognize archived native accounts and plugin accounts that belong to these site slots. */
   function state() {
@@ -97,8 +131,15 @@ export function createAccountSettings({
       accounts: [...found.accounts].map(([id, account]) => {
         const { site, email, entries } = account
         const session = entries.find((entry) => entry.configured) || entries[0]
-        const modes = existingNativeModes(dir, site, email.toLowerCase())
-        const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase())
+        const slot = pickSlot(site, undefined, meta(session.auth, "sub2apiSlot") || session.provider)
+        const lookupOpts = {
+          slotId: slot?.id || "",
+          slotPinned: Boolean(slot?.site),
+          knownCards: knownCardsFor(entries),
+          otherKnownIds: otherKnownIdsFor(found.accounts, id),
+        }
+        const modes = existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)
+        const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase(), lookupOpts)
         if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
         const remembered = meta(session.auth, "sub2apiMode")
         return {
@@ -146,8 +187,11 @@ export function createAccountSettings({
     const target = mode === "plugin" ? pluginEntries.find((entry) => entry.provider === slot.id) : archive
     const targetKey = target?.key || (mode === "plugin" ? `${slot.id}#${id}` : ARCHIVE + id)
     const savedMode = meta(auth, "sub2apiMode")
+    const knownCards = knownCardsFor(previous)
+    const otherKnownIds = otherKnownIdsFor(found.accounts, id)
+    const lookupOpts = { slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds }
     const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
-      existingNativeModes(dir, site, email.toLowerCase()).some((kind) => kind !== mode)
+      existingNativeModes(dir, site, email.toLowerCase(), lookupOpts).some((kind) => kind !== mode)
     let expectedSource = source?.auth
     // Preview may renew a rotating Sub2API token. Save the renewal only for the
     // current login, even if the user cancels the provider changes.
@@ -210,11 +254,27 @@ export function createAccountSettings({
         accountOnly: shares, role: "destination", account: email })
     }
 
+    const keysWithProtocol = result.keys.map((key) => ({ ...key, protocol: nativeProtocol(result.auth, key) }))
+    const nativeConfig = resolveNativeConfig(globalNativeDefaults, slot?.nativeDefaults)
+    let modelsByTarget = null
+    if (mode !== "plugin" && keysWithProtocol.length && nativeConfig.effective.modelSelection === "all" && typeof fetchNativeModels === "function") {
+      try {
+        modelsByTarget = await fetchNativeModels(site, keysWithProtocol, mode, { signal })
+      } catch {}
+    }
+
     const plan = planNativeProviders({
       configDir: dir, site, identity: email.toLowerCase(), name, icon,
-      keys: result.keys.map((key) => ({ ...key, protocol: nativeProtocol(result.auth, key) })),
+      keys: keysWithProtocol,
       mode, prune: prune === true, exclusive: true, pluginCards: cards,
+      slotId: slot?.id || "", slotPinned: Boolean(slot?.site),
+      knownCards, otherKnownIds, nativeConfig, modelsByTarget,
     })
+    if (plan.nativeCards && Object.keys(plan.nativeCards).length) {
+      next.metadata.nativeCards = plan.nativeCards
+    } else {
+      delete next.metadata.nativeCards
+    }
     const touched = [...new Set([targetKey, ...old.map((entry) => entry.key)])]
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),

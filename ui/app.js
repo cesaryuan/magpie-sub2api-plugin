@@ -111,6 +111,136 @@
       refProvider: "供应商",
       serviceErrorPrefix: "账号服务不可用：",
       expandAria: "展开或收起站点详情",
+      globalNativeBtn: "原生默认配置",
+      siteNativeBtn: "原生配置",
+      globalNativeTitle: "原生供应商全局默认配置",
+      siteNativeTitle: (n) => `原生供应商配置 · ${n}`,
+      scopeGlobal: "全局默认",
+      scopeSite: "站点覆盖",
+      globalNativeSub: "新建原生供应商时自动应用；同步 Key 时将已自定义的配置同步到已有原生供应商。单个站点可覆盖以下任意项。",
+      siteNativeSub: "优先于全局配置，未修改的项自动沿用全局配置。点击「站点」标签可恢复单项继承全局。",
+      nativeSaved: "原生供应商配置已保存（新建或点击「同步 Key」时生效）。",
+      nativeDraftUpdated: "已暂存站点原生配置，保存该站点后生效。",
+      nativeResetGlobal: "恢复默认",
+      nativeResetSite: "恢复使用全局配置",
+      siteOverrideBadge: "站点",
+      siteOverrideTip: "当前项已覆盖全局配置，点击恢复继承全局",
+      advToggle: "高级",
+      secRouting: "路由",
+      secModels: "模型",
+      secLimits: "限额与费用",
+      secConnection: "连接",
+      edModels: "模型",
+      edModelAll: "全部模型",
+      edModelList: "供应商列表",
+      edModelBest: "同系列最新",
+      edModelFree: "仅免费模型",
+      edModelNone: "仅统计用量",
+      edModelsHint: "全部模型：生成时自动拉取站点模型列表并默认全选（突破 24 个上限，且自动纳入新增模型）。",
+      edUnlisted: "只通过路由分组使用",
+      edUnlistedHint: "它的模型不出现在 Agent 的可选列表里；所在的路由分组仍会使用它们。",
+      edRefreshEvery: "自动刷新模型",
+      edRefreshManual: "仅手动",
+      edRefresh6h: "每 6 小时",
+      edRefresh1d: "每天",
+      edRouting: "路由",
+      edRouteSmart: "额度优先",
+      edRouteOrder: "按顺序",
+      edRouteDrain: "用完再换",
+      edRouteRotate: "轮询",
+      edRouteUsage: "最少使用",
+      edRouteWeight: "按权重",
+      edRouteFast: "速度优先",
+      edSink: "被限流时",
+      edSinkKeep: "保持原位",
+      edSinkBack: "移至末尾",
+      edAffinity: "会话保持",
+      edAffAuto: "自动",
+      edAffSession: "整个会话",
+      edAffTurn: "单轮对话",
+      edAffOff: "关闭",
+      edAffStrict: "严格绑定",
+      edRests: "暂停",
+      edRestsTick: "额度用尽或限流时暂时跳过",
+      edRestsHint: "取消勾选后，遇到 429 或额度不足不会让密钥进入冷却。",
+      edErrors: "错误",
+      edErrMagpie: "由 Magpie 处理",
+      edErrPass: "原样透传",
+      edStreaming: "流式输出",
+      edStreamTick: "向供应商请求流式回复",
+      edStreamHint: "取消勾选后向供应商请求非流式完整回复，再由 Magpie 流式返回给客户端。",
+      edContexts: "上下文窗口",
+      edContextsPh: "例如 128k · 或 gpt-5=1m，逗号分隔",
+      edContextsHint: "留空则按供应商与 models.dev 默认值。",
+      edCompaction: "压缩",
+      edCompactionTick: "在此供应商上使用 Codex 原生压缩",
+      edWebSearch: "联网搜索",
+      edWebSearchTick: "由该供应商自行处理联网搜索",
+      edCodexAsSent: "Codex 客户端",
+      edCodexAsSentTick: "按 Codex 原始请求格式透传（减少特征校验失败）",
+      edMaxConcurrency: "同时请求数",
+      edMaxAccounts: "同时使用的账号数",
+      edMaxRPM: "每分钟请求数",
+      edMaxSessions: "同时会话数",
+      edQueueLimit: "排队上限",
+      edQueueWait: "排队等待（秒）",
+      edFirstToken: "迟迟不出字（秒）",
+      edNoLimit: "不限制",
+      edNoBound: "无上限",
+      edWaitForever: "一直等待",
+      edDefault: "默认",
+      edPriceRate: "价格倍率",
+      edPriceRatePh: "1，按官方价",
+      edPriceRateHint: "按官方价乘以此倍率统计费用，如 0.5 或 1.2。",
+      edTopUpRate: "充值折扣",
+      edTopUpRatePh: "例如 0.07（¥7 / $100）",
+      edTopUpRateHint: "填写中转站 $1 的实际成本（如 ¥7 充 $100 填 0.07），Magpie 会自动读取 Sub2API 分组倍率并相乘计费。",
+      edRateReadHours: "读取倍率间隔",
+      edRateReadHoursPh: "6（小时，1–168）",
+      edCountFree: "对我免费",
+      edCountFreeTick: "将其模型视为免费",
+      edBilling: "计费方式",
+      edBillingAuto: "自动",
+      edBillingPlan: "套餐",
+      edBillingPayg: "按量付费",
+      edBalance: "余额查询",
+      edBalancePathPh: "余额字段路径（留空自动识别）",
+      edNoBalanceProbe: "关闭自动余额探测",
+      edHeaders: "请求头",
+      edAddHeader: "+ 添加请求头",
+      edExtraBody: "额外请求体",
+      edExtraBodyPh: '{"key": "value"}',
+      edReplyHeaders: "透传响应头",
+      edReplyHeadersPh: "X-Trace-Id, X-Foo",
+      edPassHeaders: "透传请求头",
+      edPassHeadersPh: "X-Tenant-Id",
+      edProxy: "代理",
+      edProxyFollow: "跟随全局",
+      edProxyDirect: "直连",
+      edProxyCustom: "自定义",
+      edProxyPh: "http://127.0.0.1:7890",
+      edAuthHeader: "密钥请求头",
+      edAuthBoth: "两者都发",
+      edUserAgent: "User-Agent",
+      edUserAgentTick: "发送 Agent 自身的 User-Agent",
+      edMasking: "脱敏",
+      edMaskingTick: "原样发送请求（不脱敏）",
+      edCert: "证书",
+      edCertTick: "不校验证书",
+      edHttp1: "HTTP 版本",
+      edHttp1Tick: "仅使用 HTTP/1.1",
+      edSocket: "WebSocket",
+      edSockDefault: "默认",
+      edSockAuto: "自动",
+      edSockOn: "开启",
+      edSockOff: "关闭",
+      edCatalog: "目录",
+      edCatalogPh: "models.dev ID，例如 openai, anthropic",
+      errIntField: (label, min, max) => `${label}需为 ${min}–${max} 之间的整数`,
+      errDecField: (label, max, dec) => `${label}需为 0–${max} 之间的数字（最多 ${dec} 位小数）`,
+      errContexts: (part) => `上下文窗口格式无效：${part}`,
+      errExtraBody: "额外请求体必须是有效的 JSON 对象",
+      errProxyUrl: "请填写自定义代理地址，例如 http://127.0.0.1:7890",
     },
     en: {
       title: "Sub2API Sites",
@@ -215,6 +345,136 @@
       refProvider: "Provider",
       serviceErrorPrefix: "Account service unavailable: ",
       expandAria: "Expand or collapse site details",
+      globalNativeBtn: "Native defaults",
+      siteNativeBtn: "Native config",
+      globalNativeTitle: "Global native provider defaults",
+      siteNativeTitle: (n) => `Native provider config · ${n}`,
+      scopeGlobal: "Global",
+      scopeSite: "Site override",
+      globalNativeSub: "Applied when creating native providers; customized fields also sync to existing native cards on Sync keys. Sites can override any field.",
+      siteNativeSub: "Takes precedence over global defaults; unchanged fields inherit from global. Click a Site badge to reset a single field.",
+      nativeSaved: "Native provider config saved (applied on create or Sync keys).",
+      nativeDraftUpdated: "Site native config staged; save this site to persist.",
+      nativeResetGlobal: "Restore defaults",
+      nativeResetSite: "Use global defaults",
+      siteOverrideBadge: "Site",
+      siteOverrideTip: "Overriding global default — click to inherit from global",
+      advToggle: "Advanced",
+      secRouting: "Routing",
+      secModels: "Models",
+      secLimits: "Limits and cost",
+      secConnection: "Connection",
+      edModels: "Models",
+      edModelAll: "All models",
+      edModelList: "Vendor's list",
+      edModelBest: "Best in family",
+      edModelFree: "Free only",
+      edModelNone: "Usage only",
+      edModelsHint: "All models: fetches the group/site model list and selects every chat model by default (no 24-model cap).",
+      edUnlisted: "Only through routing groups",
+      edUnlistedHint: "Its models leave the list agents pick from; the routing groups they are in still use them.",
+      edRefreshEvery: "Auto refresh",
+      edRefreshManual: "Manual",
+      edRefresh6h: "Every 6h",
+      edRefresh1d: "Daily",
+      edRouting: "Routing",
+      edRouteSmart: "Quota first",
+      edRouteOrder: "In order",
+      edRouteDrain: "Until used up",
+      edRouteRotate: "In turn",
+      edRouteUsage: "Least used",
+      edRouteWeight: "By weight",
+      edRouteFast: "Speed first",
+      edSink: "Rate limited",
+      edSinkKeep: "Keeps place",
+      edSinkBack: "Goes to back",
+      edAffinity: "Stays",
+      edAffAuto: "Auto",
+      edAffSession: "Session",
+      edAffTurn: "Within turn",
+      edAffOff: "Off",
+      edAffStrict: "Strict",
+      edRests: "Rests",
+      edRestsTick: "Set it aside when out of quota or rate limited",
+      edRestsHint: "Off: a 429 or out-of-quota refusal rests nothing.",
+      edErrors: "Errors",
+      edErrMagpie: "Magpie handles",
+      edErrPass: "Pass through",
+      edStreaming: "Streaming",
+      edStreamTick: "Ask the provider to stream replies",
+      edStreamHint: "Off: requests full non-streamed replies and streams them to the agent.",
+      edContexts: "Context window",
+      edContextsPh: "e.g. 128k · or gpt-5=1m, comma separated",
+      edContextsHint: "Empty leaves it to the vendor and models.dev.",
+      edCompaction: "Compaction",
+      edCompactionTick: "Codex compacts on this provider",
+      edWebSearch: "Web search",
+      edWebSearchTick: "Searches the web by itself",
+      edCodexAsSent: "Codex client",
+      edCodexAsSentTick: "Forward Codex Responses requests as sent",
+      edMaxConcurrency: "Requests at once",
+      edMaxAccounts: "Accounts at once",
+      edMaxRPM: "Requests per minute",
+      edMaxSessions: "Sessions at once",
+      edQueueLimit: "Queue size",
+      edQueueWait: "Queue wait (s)",
+      edFirstToken: "Slow to start (s)",
+      edNoLimit: "No limit",
+      edNoBound: "No bound",
+      edWaitForever: "Wait as needed",
+      edDefault: "Default",
+      edPriceRate: "Price rate",
+      edPriceRatePh: "1, official price",
+      edPriceRateHint: "Multiplies official list prices for usage cost calculation.",
+      edTopUpRate: "Top-up rate",
+      edTopUpRatePh: "e.g. 0.07 (¥7 per $100)",
+      edTopUpRateHint: "Cost per relay dollar; Magpie reads each Sub2API key's group rate and multiplies them.",
+      edRateReadHours: "Read rates every",
+      edRateReadHoursPh: "6 (hours, 1–168)",
+      edCountFree: "Free for me",
+      edCountFreeTick: "Count its models as free",
+      edBilling: "Billing",
+      edBillingAuto: "Auto",
+      edBillingPlan: "Plan",
+      edBillingPayg: "Pay as you go",
+      edBalance: "Balance",
+      edBalancePathPh: "Balance field path (auto if empty)",
+      edNoBalanceProbe: "Disable automatic balance probe",
+      edHeaders: "Headers",
+      edAddHeader: "+ Add header",
+      edExtraBody: "Extra body",
+      edExtraBodyPh: '{"key": "value"}',
+      edReplyHeaders: "Reply headers",
+      edReplyHeadersPh: "X-Trace-Id, X-Foo",
+      edPassHeaders: "Request headers to pass",
+      edPassHeadersPh: "X-Tenant-Id",
+      edProxy: "Proxy",
+      edProxyFollow: "Global",
+      edProxyDirect: "Direct",
+      edProxyCustom: "Custom",
+      edProxyPh: "http://127.0.0.1:7890",
+      edAuthHeader: "Key header",
+      edAuthBoth: "Both",
+      edUserAgent: "User-Agent",
+      edUserAgentTick: "Send the agent's own User-Agent",
+      edMasking: "Masking",
+      edMaskingTick: "Send requests unmasked",
+      edCert: "Certificate",
+      edCertTick: "Don't check its certificate",
+      edHttp1: "HTTP version",
+      edHttp1Tick: "Use HTTP/1.1 only",
+      edSocket: "WebSocket",
+      edSockDefault: "Default",
+      edSockAuto: "Auto",
+      edSockOn: "On",
+      edSockOff: "Off",
+      edCatalog: "Catalog",
+      edCatalogPh: "models.dev ids, e.g. openai, anthropic",
+      errIntField: (label, min, max) => `${label} must be an integer between ${min} and ${max}`,
+      errDecField: (label, max, dec) => `${label} must be between 0 and ${max} (at most ${dec} decimals)`,
+      errContexts: (part) => `Invalid context window entry: ${part}`,
+      errExtraBody: "Extra body must be a valid JSON object",
+      errProxyUrl: "Enter a custom proxy URL, e.g. http://127.0.0.1:7890",
     },
   };
 
@@ -251,6 +511,175 @@
     return /^(?:https:\/\/|data:image\/)/i.test(text);
   }
 
+  const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
+    modelSelection: "all",
+    unlisted: true,
+  });
+
+  const NATIVE_FIELD_DEFAULTS = Object.freeze({
+    modelSelection: "all",
+    unlisted: true,
+    refreshEvery: "",
+    catalog: "",
+    routing: "",
+    sink: false,
+    affinity: "",
+    limitRestOff: false,
+    passErrors: false,
+    streamOff: false,
+    contexts: "",
+    nativeCompaction: false,
+    searches: false,
+    codexAsSent: false,
+    maxConcurrency: null,
+    maxAccounts: null,
+    maxRPM: null,
+    maxSessions: null,
+    queueLimit: null,
+    queueWait: null,
+    firstToken: null,
+    priceRate: null,
+    topUpRate: null,
+    rateReadHours: null,
+    countFree: false,
+    billing: "",
+    noBalanceProbe: false,
+    balanceMethod: "",
+    balancePath: "",
+    headers: {},
+    extraBody: null,
+    replyHeaders: [],
+    passHeaders: [],
+    proxy: "",
+    authHeader: "",
+    magpieUserAgent: false,
+    unredacted: false,
+    insecureTLS: false,
+    http1: false,
+    socket: "",
+  });
+
+  const NATIVE_ADVANCED_KEYS = new Set(
+    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => k !== "modelSelection" && k !== "unlisted" && k !== "refreshEvery"),
+  );
+
+  function parseContextsText(text) {
+    if (typeof text !== "string" || !text.trim()) return { map: {} };
+    const map = {};
+    for (const part of text.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean)) {
+      const i = part.lastIndexOf("=");
+      const id = i < 0 ? "*" : part.slice(0, i).trim();
+      const raw = (i < 0 ? part : part.slice(i + 1)).trim().toLowerCase().replace(/_/g, "");
+      const m = /^(\d+(?:\.\d+)?)([km]?)$/.exec(raw);
+      if (!m || !id) return { error: part };
+      const n = Math.round(parseFloat(m[1]) * (m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1));
+      if (n > 0) map[id] = n;
+    }
+    return { map };
+  }
+
+  function sanitizeNativeConfig(raw) {
+    if (!isObject(raw)) return {};
+    const out = {};
+    const bools = [
+      "unlisted", "sink", "limitRestOff", "passErrors", "streamOff", "nativeCompaction",
+      "searches", "codexAsSent", "countFree", "noBalanceProbe", "magpieUserAgent",
+      "unredacted", "insecureTLS", "http1",
+    ];
+    for (const f of bools) {
+      if (Object.prototype.hasOwnProperty.call(raw, f) && typeof raw[f] === "boolean") out[f] = raw[f];
+    }
+    const enums = {
+      modelSelection: new Set(["all", "list", "best", "free", "none"]),
+      routing: new Set(["", "order", "drain", "pace-drain", "rotate", "usage", "pace", "weight", "free", "fast"]),
+      affinity: new Set(["", "session", "turn", "off", "strict"]),
+      billing: new Set(["", "plan", "payg"]),
+      authHeader: new Set(["", "x-api-key", "bearer"]),
+      socket: new Set(["", "auto", "on", "off"]),
+      balanceMethod: new Set(["", "POST"]),
+      refreshEvery: new Set(["", "6h", "1d"]),
+    };
+    for (const [f, allowed] of Object.entries(enums)) {
+      if (Object.prototype.hasOwnProperty.call(raw, f) && typeof raw[f] === "string" && allowed.has(raw[f])) {
+        out[f] = raw[f];
+      }
+    }
+    const ints = {
+      maxConcurrency: [0, 1000], maxAccounts: [0, 1000], maxRPM: [0, 10000],
+      maxSessions: [0, 1000], queueLimit: [0, 10000], queueWait: [0, 3600],
+      firstToken: [0, 600], rateReadHours: [1, 168],
+    };
+    for (const [f, [min, max]] of Object.entries(ints)) {
+      if (!Object.prototype.hasOwnProperty.call(raw, f)) continue;
+      const v = raw[f];
+      if (v === null || v === "") { out[f] = null; continue; }
+      const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+      if (Number.isInteger(n) && n >= min && n <= max) out[f] = n;
+    }
+    const decs = { priceRate: [0, 1000, 3], topUpRate: [0, 1000, 4] };
+    for (const [f, [min, max, d]] of Object.entries(decs)) {
+      if (!Object.prototype.hasOwnProperty.call(raw, f)) continue;
+      const v = raw[f];
+      if (v === null || v === "") { out[f] = null; continue; }
+      const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN;
+      if (Number.isFinite(n) && n >= min && n <= max && Math.abs(n * 10 ** d - Math.round(n * 10 ** d)) <= 1e-6) {
+        out[f] = Number(n.toFixed(d));
+      }
+    }
+    for (const f of ["contexts", "proxy", "balancePath", "catalog"]) {
+      if (!Object.prototype.hasOwnProperty.call(raw, f) || typeof raw[f] !== "string") continue;
+      const clean = raw[f].replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 512);
+      if (f === "contexts" && clean && parseContextsText(clean).error) continue;
+      out[f] = clean;
+    }
+    if (Object.prototype.hasOwnProperty.call(raw, "headers") && (raw.headers === null || isObject(raw.headers))) {
+      const h = {};
+      if (raw.headers) {
+        const seen = new Map();
+        for (const [k, v] of Object.entries(raw.headers)) {
+          if (typeof k !== "string" || typeof v !== "string") continue;
+          const name = k.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 120);
+          const val = v.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 1024);
+          if (!name || !val) continue;
+          const lower = name.toLowerCase();
+          if (seen.has(lower)) delete h[seen.get(lower)];
+          seen.set(lower, name);
+          h[name] = val;
+        }
+      }
+      out.headers = h;
+    }
+    if (Object.prototype.hasOwnProperty.call(raw, "extraBody")) {
+      const v = raw.extraBody;
+      if (v === null || v === "") out.extraBody = null;
+      else if (isObject(v)) out.extraBody = Object.keys(v).length ? JSON.parse(JSON.stringify(v)) : null;
+    }
+    for (const f of ["replyHeaders", "passHeaders"]) {
+      if (!Object.prototype.hasOwnProperty.call(raw, f)) continue;
+      const list = Array.isArray(raw[f]) ? raw[f] : typeof raw[f] === "string" ? raw[f].split(/[,，\n]/) : null;
+      if (!list) continue;
+      const clean = [];
+      const seen = new Set();
+      for (const item of list) {
+        if (typeof item !== "string") continue;
+        const s = item.replace(/[\u0000-\u001f\u007f]+/g, "").trim().slice(0, 120);
+        if (!s || seen.has(s.toLowerCase())) continue;
+        seen.add(s.toLowerCase());
+        clean.push(s);
+      }
+      out[f] = clean;
+    }
+    return out;
+  }
+
+  function countNativeOverrides(cfg) {
+    return Object.keys(sanitizeNativeConfig(cfg)).length;
+  }
+
+  function nativeValuesEqual(a, b) {
+    return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  }
+
   function normalizeRowSnapshot(row) {
     const siteCheck = validateSiteUrl(row.site);
     return {
@@ -259,6 +688,7 @@
       site: siteCheck.ok ? siteCheck.normalized : String(row.site || "").trim(),
       icon: String(row.icon || "").trim(),
       autoIcon: row.autoIcon !== false,
+      nativeDefaults: sanitizeNativeConfig(row.nativeDefaults),
     };
   }
 
@@ -267,7 +697,13 @@
     if (row.isDraft || !row._saved) return true;
     const cur = normalizeRowSnapshot(row);
     const prev = row._saved;
-    return cur.id !== prev.id || cur.name !== prev.name || cur.site !== prev.site || cur.icon !== prev.icon;
+    return (
+      cur.id !== prev.id ||
+      cur.name !== prev.name ||
+      cur.site !== prev.site ||
+      cur.icon !== prev.icon ||
+      !nativeValuesEqual(cur.nativeDefaults, prev.nativeDefaults)
+    );
   }
 
   function computeProviderIds(rows) {
@@ -301,7 +737,7 @@
     });
   }
 
-  function makeRow({ id = "", name = "", site = "", icon = "", autoIcon = true, isDraft = false }) {
+  function makeRow({ id = "", name = "", site = "", icon = "", autoIcon = true, nativeDefaults = {}, isDraft = false }) {
     const row = {
       _key: "r" + (nextRowKey++),
       id,
@@ -309,6 +745,7 @@
       site,
       icon,
       autoIcon: autoIcon !== false,
+      nativeDefaults: sanitizeNativeConfig(nativeDefaults),
       isDraft,
       open: isDraft,
       confirmDelete: false,
@@ -352,6 +789,7 @@
           site,
           icon,
           autoIcon: item.autoIcon !== false,
+          nativeDefaults: item.nativeDefaults,
         }));
       }
     }
@@ -379,6 +817,8 @@
       if (site) entry.site = site;
       if (icon) entry.icon = icon;
       if (row.autoIcon === false) entry.autoIcon = false;
+      const nd = sanitizeNativeConfig(row.nativeDefaults);
+      if (Object.keys(nd).length) entry.nativeDefaults = nd;
       sites.push(entry);
     }
     return sites.length ? { sites } : {};
@@ -444,6 +884,7 @@
           site: row._saved.site,
           icon: row._saved.icon,
           autoIcon: row._saved.autoIcon,
+          nativeDefaults: row._saved.nativeDefaults,
         });
       }
     }
@@ -461,6 +902,10 @@
     validateRows,
     isRowDirty,
     buildCommitRows,
+    BUILTIN_NATIVE_DEFAULTS,
+    sanitizeNativeConfig,
+    parseContextsText,
+    countNativeOverrides,
   };
 
   if (typeof document === "undefined" || !document.getElementById) return;
@@ -486,10 +931,12 @@
   let signInDrafts = new Map(); // key -> { method, site, email, password, token, mode }
   let pendingPlan = null;
   let applyingPlan = false;
+  let nativeModal = null; // { scope: "global" | "site", rowKey: string, title: string, draft: object, rawText: object, headerRows: array, advOpen: boolean }
 
   const el = {
     title: document.getElementById("page-title"),
     subtitle: document.getElementById("page-subtitle"),
+    btnGlobalNative: document.getElementById("btn-global-native"),
     btnAdd: document.getElementById("btn-add"),
     btnAddBottom: document.getElementById("btn-add-bottom"),
     notice: document.getElementById("notice"),
@@ -514,6 +961,16 @@
     affectedList: document.getElementById("affected-list"),
     confirmCancel: document.getElementById("confirm-cancel"),
     confirmApply: document.getElementById("confirm-apply"),
+    nativeDialog: document.getElementById("native-config-dialog"),
+    nativeDialogTitle: document.getElementById("native-dialog-title"),
+    nativeDialogScope: document.getElementById("native-dialog-scope"),
+    nativeDialogSubtitle: document.getElementById("native-dialog-subtitle"),
+    nativeDialogClose: document.getElementById("native-dialog-close"),
+    nativeDialogError: document.getElementById("native-dialog-error"),
+    nativeDialogBody: document.getElementById("native-dialog-body"),
+    nativeDialogReset: document.getElementById("native-dialog-reset"),
+    nativeDialogCancel: document.getElementById("native-dialog-cancel"),
+    nativeDialogSave: document.getElementById("native-dialog-save"),
   };
 
   const t = () => (lang.startsWith("zh") ? I18N.zh : I18N.en);
@@ -829,6 +1286,7 @@
       row.site = row._saved.site;
       row.icon = row._saved.icon;
       row.autoIcon = row._saved.autoIcon;
+      row.nativeDefaults = sanitizeNativeConfig(row._saved.nativeDefaults);
       row.confirmDelete = false;
     }
     render();
@@ -861,6 +1319,7 @@
       site: r._saved.site,
       icon: r._saved.icon,
       autoIcon: r._saved.autoIcon,
+      nativeDefaults: r._saved.nativeDefaults,
     }));
     if (!moved.isDraft && savedRows.length) {
       await persistSiteRows(savedRows, { successMessage: t().reorderedSite });
@@ -886,6 +1345,7 @@
         site: r._saved.site,
         icon: r._saved.icon,
         autoIcon: r._saved.autoIcon,
+        nativeDefaults: r._saved.nativeDefaults,
       }));
     rows = rows.filter((r) => r._key !== row._key);
     await persistSiteRows(remaining, { successMessage: t().deletedSite });
@@ -1344,6 +1804,831 @@
     return drawer;
   }
 
+  function previewOptionsJson() {
+    const nd = sanitizeNativeConfig(options.nativeDefaults);
+    return {
+      ...(Object.keys(nd).length ? { nativeDefaults: nd } : {}),
+      ...rowsToOptions(rows),
+    };
+  }
+
+  async function persistGlobalNativeDefaults(nextDefaults) {
+    const dict = t();
+    const cleaned = sanitizeNativeConfig(nextDefaults);
+    const { nativeDefaults: _old, ...rest } = options;
+    if (isOnServiceOrigin() && serviceKey) {
+      rest.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
+    }
+    const payload = Object.keys(cleaned).length ? { ...rest, nativeDefaults: cleaned } : rest;
+    savingKey = "__global_native__";
+    render();
+    try {
+      const saved = await window.magpie.options.set(payload);
+      options = saved || payload;
+      setNotice("ok", dict.nativeSaved);
+      if (isOnServiceOrigin()) {
+        await loadServiceAccounts({ retries: 6 });
+      }
+      return true;
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
+      else setNotice("err", dict.saveFailed + msg);
+      return false;
+    } finally {
+      savingKey = "";
+      render();
+    }
+  }
+
+  async function persistSiteNativeDefaults(row, nextDefaults) {
+    const dict = t();
+    const cleaned = sanitizeNativeConfig(nextDefaults);
+    row.nativeDefaults = cleaned;
+    if (row.isDraft || !row._saved) {
+      setNotice("info", dict.nativeDraftUpdated);
+      render();
+      return true;
+    }
+    const commitRows = rows
+      .filter((r) => !r.isDraft && r._saved)
+      .map((r) => ({
+        ...r,
+        id: r._saved.id,
+        name: r._saved.name,
+        site: r._saved.site,
+        icon: r._saved.icon,
+        autoIcon: r._saved.autoIcon,
+        nativeDefaults: r._key === row._key ? cleaned : r._saved.nativeDefaults,
+      }));
+    const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "" });
+    if (ok && row._saved) {
+      row._saved = { ...row._saved, nativeDefaults: cleaned };
+    }
+    return ok;
+  }
+
+  // ---- Magpie-Style Native Provider Config Modal ----
+
+  function nativeModalError(msg) {
+    if (!el.nativeDialogError) return;
+    el.nativeDialogError.className = "notice err native-dialog-error" + (msg ? " show" : "");
+    el.nativeDialogError.textContent = msg || "";
+  }
+
+  function nativeBaseFor(scope) {
+    if (scope === "site") {
+      return { ...NATIVE_FIELD_DEFAULTS, ...sanitizeNativeConfig(options.nativeDefaults) };
+    }
+    return { ...NATIVE_FIELD_DEFAULTS };
+  }
+
+  function formatExtraBody(val) {
+    if (!isObject(val) || !Object.keys(val).length) return "";
+    try { return JSON.stringify(val, null, 2); } catch { return ""; }
+  }
+
+  function headersToPairs(obj) {
+    const entries = isObject(obj) ? Object.entries(obj) : [];
+    return entries.length ? entries.map(([k, v]) => [k, v]) : [["", ""]];
+  }
+
+  function proxyKindOf(val) {
+    const s = String(val || "").trim();
+    if (!s) return "";
+    if (s === "direct") return "direct";
+    return "custom";
+  }
+
+  function openNativeModal({ scope, row = null }) {
+    const dict = t();
+    const initial = scope === "site"
+      ? sanitizeNativeConfig(row?.nativeDefaults)
+      : sanitizeNativeConfig(options.nativeDefaults);
+    const base = nativeBaseFor(scope);
+    const eff = (f) => (Object.prototype.hasOwnProperty.call(initial, f) ? initial[f] : base[f]);
+    const effProxy = eff("proxy") || "";
+    const advOpen = Object.keys(initial).some((k) => NATIVE_ADVANCED_KEYS.has(k));
+    nativeModal = {
+      scope,
+      rowKey: row ? row._key : "",
+      title: row ? (row.name.trim() || siteHostOf(row.site) || dict.unnamed) : "",
+      draft: JSON.parse(JSON.stringify(initial)),
+      touched: new Set(Object.keys(initial)),
+      rawText: {
+        contexts: eff("contexts") || "",
+        maxConcurrency: eff("maxConcurrency") == null ? "" : String(eff("maxConcurrency")),
+        maxAccounts: eff("maxAccounts") == null ? "" : String(eff("maxAccounts")),
+        maxRPM: eff("maxRPM") == null ? "" : String(eff("maxRPM")),
+        maxSessions: eff("maxSessions") == null ? "" : String(eff("maxSessions")),
+        queueLimit: eff("queueLimit") == null ? "" : String(eff("queueLimit")),
+        queueWait: eff("queueWait") == null ? "" : String(eff("queueWait")),
+        firstToken: eff("firstToken") == null ? "" : String(eff("firstToken")),
+        priceRate: eff("priceRate") == null ? "" : String(eff("priceRate")),
+        topUpRate: eff("topUpRate") == null ? "" : String(eff("topUpRate")),
+        rateReadHours: eff("rateReadHours") == null ? "" : String(eff("rateReadHours")),
+        balancePath: eff("balancePath") || "",
+        extraBody: formatExtraBody(eff("extraBody")),
+        replyHeaders: Array.isArray(eff("replyHeaders")) ? eff("replyHeaders").join(", ") : "",
+        passHeaders: Array.isArray(eff("passHeaders")) ? eff("passHeaders").join(", ") : "",
+        proxyKind: proxyKindOf(effProxy),
+        proxyUrl: proxyKindOf(effProxy) === "custom" ? effProxy : "",
+        catalog: eff("catalog") || "",
+      },
+      headerRows: headersToPairs(eff("headers")),
+      advOpen,
+    };
+    nativeModalError("");
+    renderNativeModal();
+    if (!el.nativeDialog.open) el.nativeDialog.showModal();
+    reportSizeLater();
+  }
+
+  function closeNativeModal() {
+    nativeModal = null;
+    nativeModalError("");
+    if (el.nativeDialog?.open) el.nativeDialog.close();
+    reportSizeLater();
+  }
+
+  function renderNativeModal() {
+    if (!nativeModal || !el.nativeDialogBody) return;
+    const dict = t();
+    const state = nativeModal;
+    const isSite = state.scope === "site";
+    const base = nativeBaseFor(state.scope);
+    const hasOverride = (field) => state.touched.has(field);
+    const valOf = (field) => (hasOverride(field) ? state.draft[field] : base[field]);
+
+    const setField = (field, value, rerender = false) => {
+      state.touched.add(field);
+      state.draft[field] = value;
+      if (rerender) renderNativeModal();
+    };
+
+    const resetSingleField = (field) => {
+      state.touched.delete(field);
+      delete state.draft[field];
+      const inherited = base[field];
+      if (field === "headers") state.headerRows = headersToPairs(inherited);
+      else if (field === "extraBody") state.rawText.extraBody = formatExtraBody(inherited);
+      else if (field === "replyHeaders" || field === "passHeaders") {
+        state.rawText[field] = Array.isArray(inherited) ? inherited.join(", ") : "";
+      } else if (field === "proxy") {
+        const k = proxyKindOf(inherited);
+        state.rawText.proxyKind = k;
+        state.rawText.proxyUrl = k === "custom" ? inherited : "";
+      } else if (field in state.rawText) {
+        state.rawText[field] = inherited == null ? "" : String(inherited);
+      }
+      nativeModalError("");
+      renderNativeModal();
+    };
+
+    el.nativeDialogTitle.textContent = isSite ? dict.siteNativeTitle(state.title) : dict.globalNativeTitle;
+    el.nativeDialogScope.textContent = isSite ? dict.scopeSite : dict.scopeGlobal;
+    el.nativeDialogSubtitle.textContent = isSite ? dict.siteNativeSub : dict.globalNativeSub;
+    el.nativeDialogReset.textContent = isSite ? dict.nativeResetSite : dict.nativeResetGlobal;
+    el.nativeDialogReset.disabled = state.touched.size === 0;
+    el.nativeDialogCancel.textContent = dict.cancel;
+    el.nativeDialogSave.textContent = dict.save;
+
+    const addRow = (grid, { label, fields = [], control, hint = "", top = false }) => {
+      const lbl = document.createElement("label");
+      lbl.className = "ed-label" + (top ? " is-top" : "");
+      if (isSite && fields.some(hasOverride)) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "ed-override-chip";
+        chip.textContent = dict.siteOverrideBadge;
+        chip.title = dict.siteOverrideTip;
+        chip.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          fields.forEach(resetSingleField);
+        });
+        lbl.append(chip);
+      }
+      lbl.append(document.createTextNode(label));
+      const ctl = document.createElement("div");
+      ctl.className = "ed-ctl";
+      if (Array.isArray(control)) ctl.append(...control);
+      else ctl.append(control);
+      if (hint) {
+        const h = document.createElement("p");
+        h.className = "ed-hint";
+        h.textContent = hint;
+        ctl.append(h);
+      }
+      grid.append(lbl, ctl);
+    };
+
+    const makeSegs = (items, current, onPick) => {
+      const box = document.createElement("div");
+      box.className = "ed-segs";
+      box.setAttribute("role", "radiogroup");
+      for (const [value, text] of items) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "seg-btn" + (value === current ? " is-active" : "");
+        b.setAttribute("role", "radio");
+        b.setAttribute("aria-checked", String(value === current));
+        b.textContent = text;
+        b.addEventListener("click", () => { if (value !== current) onPick(value); });
+        box.append(b);
+      }
+      return box;
+    };
+
+    const makeTick = (text, checked, onChange) => {
+      const l = document.createElement("label");
+      l.className = "ed-tick";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = !!checked;
+      cb.addEventListener("change", () => onChange(cb.checked));
+      l.append(cb, document.createTextNode(text));
+      return l;
+    };
+
+    const makeInput = ({ value, placeholder = "", type = "text", cls = "", inputMode = "", onInput }) => {
+      const inp = document.createElement("input");
+      inp.type = type;
+      inp.value = value ?? "";
+      inp.placeholder = placeholder;
+      if (cls) inp.className = cls;
+      if (inputMode) inp.inputMode = inputMode;
+      inp.addEventListener("input", () => onInput(inp.value));
+      return inp;
+    };
+
+    const rootGrid = document.createElement("div");
+    rootGrid.className = "ed-grid";
+
+    // ---- Top Section: Models & Only Through Routing Groups ----
+    const modelSeg = makeSegs(
+      [
+        ["all", dict.edModelAll],
+        ["list", dict.edModelList],
+        ["best", dict.edModelBest],
+        ["free", dict.edModelFree],
+        ["none", dict.edModelNone],
+      ],
+      valOf("modelSelection") || "all",
+      (v) => setField("modelSelection", v, true),
+    );
+    const unlistedTick = makeTick(dict.edUnlisted, valOf("unlisted") === true, (checked) => {
+      setField("unlisted", checked, true);
+    });
+    const unlistedHint = document.createElement("p");
+    unlistedHint.className = "ed-hint";
+    unlistedHint.textContent = dict.edUnlistedHint;
+
+    addRow(rootGrid, {
+      label: dict.edModels,
+      fields: ["modelSelection", "unlisted"],
+      control: [modelSeg, unlistedTick, unlistedHint],
+      hint: dict.edModelsHint,
+      top: true,
+    });
+
+    addRow(rootGrid, {
+      label: dict.edRefreshEvery,
+      fields: ["refreshEvery"],
+      control: makeSegs(
+        [["", dict.edRefreshManual], ["6h", dict.edRefresh6h], ["1d", dict.edRefresh1d]],
+        valOf("refreshEvery") || "",
+        (v) => setField("refreshEvery", v, true),
+      ),
+    });
+
+    // ---- Advanced Disclosure (Magpie's exact 4 groups: Routing, Models, Limits & Cost, Connection) ----
+    const advDetails = document.createElement("details");
+    advDetails.className = "ed-adv";
+    advDetails.open = state.advOpen;
+    advDetails.addEventListener("toggle", () => {
+      if (nativeModal) nativeModal.advOpen = advDetails.open;
+    });
+    const advSummary = document.createElement("summary");
+    const advCustomCount = [...state.touched].filter((k) => NATIVE_ADVANCED_KEYS.has(k)).length;
+    advSummary.textContent = advCustomCount ? `${dict.advToggle}（${advCustomCount}）` : dict.advToggle;
+    advDetails.append(advSummary);
+
+    const advGrid = document.createElement("div");
+    advGrid.className = "ed-grid ed-adv-inner";
+
+    const addSectionHead = (text) => {
+      const head = document.createElement("div");
+      head.className = "ed-adv-head";
+      head.textContent = text;
+      advGrid.append(head);
+    };
+
+    // 1. Routing
+    addSectionHead(dict.secRouting);
+    addRow(advGrid, {
+      label: dict.edRouting,
+      fields: ["routing"],
+      control: makeSegs(
+        [
+          ["", dict.edRouteSmart],
+          ["order", dict.edRouteOrder],
+          ["drain", dict.edRouteDrain],
+          ["rotate", dict.edRouteRotate],
+          ["usage", dict.edRouteUsage],
+          ["weight", dict.edRouteWeight],
+          ["fast", dict.edRouteFast],
+        ],
+        valOf("routing") || "",
+        (v) => setField("routing", v, true),
+      ),
+      top: true,
+    });
+    addRow(advGrid, {
+      label: dict.edSink,
+      fields: ["sink"],
+      control: makeSegs(
+        [["keep", dict.edSinkKeep], ["back", dict.edSinkBack]],
+        valOf("sink") ? "back" : "keep",
+        (v) => setField("sink", v === "back", true),
+      ),
+    });
+    addRow(advGrid, {
+      label: dict.edAffinity,
+      fields: ["affinity"],
+      control: makeSegs(
+        [
+          ["", dict.edAffAuto],
+          ["session", dict.edAffSession],
+          ["turn", dict.edAffTurn],
+          ["off", dict.edAffOff],
+          ["strict", dict.edAffStrict],
+        ],
+        valOf("affinity") || "",
+        (v) => setField("affinity", v, true),
+      ),
+    });
+    addRow(advGrid, {
+      label: dict.edRests,
+      fields: ["limitRestOff"],
+      control: makeTick(dict.edRestsTick, !valOf("limitRestOff"), (checked) => setField("limitRestOff", !checked, true)),
+      hint: dict.edRestsHint,
+    });
+    addRow(advGrid, {
+      label: dict.edErrors,
+      fields: ["passErrors"],
+      control: makeSegs(
+        [["magpie", dict.edErrMagpie], ["pass", dict.edErrPass]],
+        valOf("passErrors") ? "pass" : "magpie",
+        (v) => setField("passErrors", v === "pass", true),
+      ),
+    });
+    addRow(advGrid, {
+      label: dict.edStreaming,
+      fields: ["streamOff"],
+      control: makeTick(dict.edStreamTick, !valOf("streamOff"), (checked) => setField("streamOff", !checked, true)),
+      hint: dict.edStreamHint,
+    });
+
+    // 2. Models
+    addSectionHead(dict.secModels);
+    addRow(advGrid, {
+      label: dict.edContexts,
+      fields: ["contexts"],
+      control: makeInput({
+        value: state.rawText.contexts,
+        placeholder: dict.edContextsPh,
+        onInput: (v) => { state.rawText.contexts = v; state.touched.add("contexts"); },
+      }),
+      hint: dict.edContextsHint,
+      top: true,
+    });
+    addRow(advGrid, {
+      label: dict.edCompaction,
+      fields: ["nativeCompaction"],
+      control: makeTick(dict.edCompactionTick, !!valOf("nativeCompaction"), (checked) => setField("nativeCompaction", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edWebSearch,
+      fields: ["searches"],
+      control: makeTick(dict.edWebSearchTick, !!valOf("searches"), (checked) => setField("searches", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edCodexAsSent,
+      fields: ["codexAsSent"],
+      control: makeTick(dict.edCodexAsSentTick, !!valOf("codexAsSent"), (checked) => setField("codexAsSent", checked, true)),
+    });
+
+    // 3. Limits and cost
+    addSectionHead(dict.secLimits);
+    for (const [field, label, ph] of [
+      ["maxConcurrency", dict.edMaxConcurrency, dict.edNoLimit],
+      ["maxAccounts", dict.edMaxAccounts, dict.edNoLimit],
+      ["maxRPM", dict.edMaxRPM, dict.edNoLimit],
+      ["maxSessions", dict.edMaxSessions, dict.edNoLimit],
+      ["queueLimit", dict.edQueueLimit, dict.edNoBound],
+      ["queueWait", dict.edQueueWait, dict.edWaitForever],
+      ["firstToken", dict.edFirstToken, dict.edDefault],
+    ]) {
+      addRow(advGrid, {
+        label,
+        fields: [field],
+        control: makeInput({
+          value: state.rawText[field],
+          placeholder: ph,
+          type: "number",
+          cls: "ed-num",
+          inputMode: "numeric",
+          onInput: (v) => { state.rawText[field] = v; state.touched.add(field); },
+        }),
+        top: true,
+      });
+    }
+    addRow(advGrid, {
+      label: dict.edPriceRate,
+      fields: ["priceRate"],
+      control: makeInput({
+        value: state.rawText.priceRate,
+        placeholder: dict.edPriceRatePh,
+        cls: "ed-num",
+        inputMode: "decimal",
+        onInput: (v) => { state.rawText.priceRate = v; state.touched.add("priceRate"); },
+      }),
+      hint: dict.edPriceRateHint,
+      top: true,
+    });
+    addRow(advGrid, {
+      label: dict.edTopUpRate,
+      fields: ["topUpRate"],
+      control: makeInput({
+        value: state.rawText.topUpRate,
+        placeholder: dict.edTopUpRatePh,
+        cls: "ed-num",
+        inputMode: "decimal",
+        onInput: (v) => {
+          const prevOn = Number(state.rawText.topUpRate) > 0;
+          state.rawText.topUpRate = v;
+          state.touched.add("topUpRate");
+          const nowOn = Number(v.trim()) > 0;
+          if (prevOn !== nowOn) renderNativeModal();
+        },
+      }),
+      hint: dict.edTopUpRateHint,
+      top: true,
+    });
+    if (Number(String(state.rawText.topUpRate || "").trim()) > 0) {
+      addRow(advGrid, {
+        label: dict.edRateReadHours,
+        fields: ["rateReadHours"],
+        control: makeInput({
+          value: state.rawText.rateReadHours,
+          placeholder: dict.edRateReadHoursPh,
+          type: "number",
+          cls: "ed-num",
+          inputMode: "numeric",
+          onInput: (v) => { state.rawText.rateReadHours = v; state.touched.add("rateReadHours"); },
+        }),
+        top: true,
+      });
+    }
+    addRow(advGrid, {
+      label: dict.edCountFree,
+      fields: ["countFree"],
+      control: makeTick(dict.edCountFreeTick, !!valOf("countFree"), (checked) => setField("countFree", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edBilling,
+      fields: ["billing"],
+      control: makeSegs(
+        [["", dict.edBillingAuto], ["plan", dict.edBillingPlan], ["payg", dict.edBillingPayg]],
+        valOf("billing") || "",
+        (v) => setField("billing", v, true),
+      ),
+    });
+    const balRow = document.createElement("div");
+    balRow.className = "ed-proxy-row";
+    balRow.append(
+      makeSegs(
+        [["", "GET"], ["POST", "POST"]],
+        valOf("balanceMethod") === "POST" ? "POST" : "",
+        (v) => setField("balanceMethod", v, true),
+      ),
+      makeInput({
+        value: state.rawText.balancePath,
+        placeholder: dict.edBalancePathPh,
+        onInput: (v) => { state.rawText.balancePath = v; state.touched.add("balancePath"); },
+      }),
+    );
+    const noProbeTick = makeTick(dict.edNoBalanceProbe, !!valOf("noBalanceProbe"), (checked) => setField("noBalanceProbe", checked, true));
+    addRow(advGrid, {
+      label: dict.edBalance,
+      fields: ["balanceMethod", "balancePath", "noBalanceProbe"],
+      control: [balRow, noProbeTick],
+      top: true,
+    });
+
+    // 4. Connection
+    addSectionHead(dict.secConnection);
+    const headersWrap = document.createElement("div");
+    headersWrap.className = "ed-headers";
+    state.headerRows.forEach((pair, idx) => {
+      const line = document.createElement("div");
+      line.className = "ed-header-pair";
+      const kInp = makeInput({
+        value: pair[0],
+        placeholder: "Header-Name",
+        onInput: (v) => { pair[0] = v; state.touched.add("headers"); },
+      });
+      const vInp = makeInput({
+        value: pair[1],
+        placeholder: "value",
+        onInput: (v) => { pair[1] = v; state.touched.add("headers"); },
+      });
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn btn-ghost btn-icon btn-danger";
+      rmBtn.textContent = "×";
+      rmBtn.addEventListener("click", () => {
+        state.headerRows.splice(idx, 1);
+        if (!state.headerRows.length) state.headerRows.push(["", ""]);
+        state.touched.add("headers");
+        renderNativeModal();
+      });
+      line.append(kInp, vInp, rmBtn);
+      headersWrap.append(line);
+    });
+    const addHdrBtn = document.createElement("button");
+    addHdrBtn.type = "button";
+    addHdrBtn.className = "btn btn-sm btn-ghost";
+    addHdrBtn.textContent = dict.edAddHeader;
+    addHdrBtn.addEventListener("click", () => {
+      state.headerRows.push(["", ""]);
+      state.touched.add("headers");
+      renderNativeModal();
+    });
+    headersWrap.append(addHdrBtn);
+    addRow(advGrid, {
+      label: dict.edHeaders,
+      fields: ["headers"],
+      control: headersWrap,
+      top: true,
+    });
+
+    const extraBodyTa = document.createElement("textarea");
+    extraBodyTa.className = "ed-textarea";
+    extraBodyTa.value = state.rawText.extraBody;
+    extraBodyTa.placeholder = dict.edExtraBodyPh;
+    extraBodyTa.spellcheck = false;
+    extraBodyTa.addEventListener("input", () => {
+      state.rawText.extraBody = extraBodyTa.value;
+      state.touched.add("extraBody");
+    });
+    addRow(advGrid, {
+      label: dict.edExtraBody,
+      fields: ["extraBody"],
+      control: extraBodyTa,
+      top: true,
+    });
+
+    addRow(advGrid, {
+      label: dict.edReplyHeaders,
+      fields: ["replyHeaders"],
+      control: makeInput({
+        value: state.rawText.replyHeaders,
+        placeholder: dict.edReplyHeadersPh,
+        onInput: (v) => { state.rawText.replyHeaders = v; state.touched.add("replyHeaders"); },
+      }),
+      top: true,
+    });
+    addRow(advGrid, {
+      label: dict.edPassHeaders,
+      fields: ["passHeaders"],
+      control: makeInput({
+        value: state.rawText.passHeaders,
+        placeholder: dict.edPassHeadersPh,
+        onInput: (v) => { state.rawText.passHeaders = v; state.touched.add("passHeaders"); },
+      }),
+      top: true,
+    });
+
+    const proxyRow = document.createElement("div");
+    proxyRow.className = "ed-proxy-row";
+    proxyRow.append(
+      makeSegs(
+        [["", dict.edProxyFollow], ["direct", dict.edProxyDirect], ["custom", dict.edProxyCustom]],
+        state.rawText.proxyKind,
+        (kind) => {
+          state.rawText.proxyKind = kind;
+          state.touched.add("proxy");
+          if (kind !== "custom") state.draft.proxy = kind;
+          renderNativeModal();
+        },
+      ),
+    );
+    if (state.rawText.proxyKind === "custom") {
+      proxyRow.append(
+        makeInput({
+          value: state.rawText.proxyUrl,
+          placeholder: dict.edProxyPh,
+          type: "url",
+          onInput: (v) => { state.rawText.proxyUrl = v; state.touched.add("proxy"); },
+        }),
+      );
+    }
+    addRow(advGrid, {
+      label: dict.edProxy,
+      fields: ["proxy"],
+      control: proxyRow,
+      top: true,
+    });
+
+    addRow(advGrid, {
+      label: dict.edAuthHeader,
+      fields: ["authHeader"],
+      control: makeSegs(
+        [["", dict.edAuthBoth], ["x-api-key", "x-api-key"], ["bearer", "Authorization: Bearer"]],
+        valOf("authHeader") || "",
+        (v) => setField("authHeader", v, true),
+      ),
+    });
+    addRow(advGrid, {
+      label: dict.edUserAgent,
+      fields: ["magpieUserAgent"],
+      control: makeTick(dict.edUserAgentTick, !valOf("magpieUserAgent"), (checked) => setField("magpieUserAgent", !checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edMasking,
+      fields: ["unredacted"],
+      control: makeTick(dict.edMaskingTick, !!valOf("unredacted"), (checked) => setField("unredacted", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edCert,
+      fields: ["insecureTLS"],
+      control: makeTick(dict.edCertTick, !!valOf("insecureTLS"), (checked) => setField("insecureTLS", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edHttp1,
+      fields: ["http1"],
+      control: makeTick(dict.edHttp1Tick, !!valOf("http1"), (checked) => setField("http1", checked, true)),
+    });
+    addRow(advGrid, {
+      label: dict.edSocket,
+      fields: ["socket"],
+      control: makeSegs(
+        [["", dict.edSockDefault], ["auto", dict.edSockAuto], ["on", dict.edSockOn], ["off", dict.edSockOff]],
+        valOf("socket") || "",
+        (v) => setField("socket", v, true),
+      ),
+    });
+    addRow(advGrid, {
+      label: dict.edCatalog,
+      fields: ["catalog"],
+      control: makeInput({
+        value: state.rawText.catalog,
+        placeholder: dict.edCatalogPh,
+        onInput: (v) => { state.rawText.catalog = v; state.touched.add("catalog"); },
+      }),
+      top: true,
+    });
+
+    advDetails.append(advGrid);
+    rootGrid.append(advDetails);
+    el.nativeDialogBody.replaceChildren(rootGrid);
+  }
+
+  async function saveNativeModal() {
+    if (!nativeModal) return;
+    const dict = t();
+    const state = nativeModal;
+    const result = {};
+
+    const intSpecs = [
+      ["maxConcurrency", dict.edMaxConcurrency, 0, 1000],
+      ["maxAccounts", dict.edMaxAccounts, 0, 1000],
+      ["maxRPM", dict.edMaxRPM, 0, 10000],
+      ["maxSessions", dict.edMaxSessions, 0, 1000],
+      ["queueLimit", dict.edQueueLimit, 0, 10000],
+      ["queueWait", dict.edQueueWait, 0, 3600],
+      ["firstToken", dict.edFirstToken, 0, 600],
+      ["rateReadHours", dict.edRateReadHours, 1, 168],
+    ];
+    for (const [field, label, min, max] of intSpecs) {
+      if (!state.touched.has(field)) continue;
+      const raw = String(state.rawText[field] ?? "").trim();
+      if (!raw) { result[field] = null; continue; }
+      if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+        nativeModalError(dict.errIntField(label, min, max));
+        return;
+      }
+      result[field] = Number(raw);
+    }
+
+    const decSpecs = [
+      ["priceRate", dict.edPriceRate, 1000, 3],
+      ["topUpRate", dict.edTopUpRate, 1000, 4],
+    ];
+    for (const [field, label, max, dec] of decSpecs) {
+      if (!state.touched.has(field)) continue;
+      const raw = String(state.rawText[field] ?? "").trim();
+      if (!raw) { result[field] = null; continue; }
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0 || n > max || Math.abs(n * 10 ** dec - Math.round(n * 10 ** dec)) > 1e-6) {
+        nativeModalError(dict.errDecField(label, max, dec));
+        return;
+      }
+      result[field] = Number(n.toFixed(dec));
+    }
+
+    if (state.touched.has("contexts")) {
+      const text = String(state.rawText.contexts ?? "").trim();
+      if (text) {
+        const parsed = parseContextsText(text);
+        if (parsed.error) {
+          nativeModalError(dict.errContexts(parsed.error));
+          return;
+        }
+      }
+      result.contexts = text;
+    }
+
+    if (state.touched.has("extraBody")) {
+      const text = String(state.rawText.extraBody ?? "").trim();
+      if (!text) {
+        result.extraBody = null;
+      } else {
+        try {
+          const parsed = JSON.parse(text);
+          if (!isObject(parsed)) {
+            nativeModalError(dict.errExtraBody);
+            return;
+          }
+          result.extraBody = Object.keys(parsed).length ? parsed : null;
+        } catch {
+          nativeModalError(dict.errExtraBody);
+          return;
+        }
+      }
+    }
+
+    if (state.touched.has("headers")) {
+      const map = {};
+      for (const [k, v] of state.headerRows) {
+        const name = String(k || "").trim();
+        const val = String(v || "").trim();
+        if (name && val) map[name] = val;
+      }
+      result.headers = map;
+    }
+
+    if (state.touched.has("replyHeaders")) {
+      result.replyHeaders = String(state.rawText.replyHeaders ?? "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+    }
+    if (state.touched.has("passHeaders")) {
+      result.passHeaders = String(state.rawText.passHeaders ?? "").split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+    }
+
+    if (state.touched.has("proxy")) {
+      if (state.rawText.proxyKind === "custom") {
+        const u = String(state.rawText.proxyUrl ?? "").trim();
+        if (!u) {
+          nativeModalError(dict.errProxyUrl);
+          return;
+        }
+        result.proxy = u;
+      } else {
+        result.proxy = state.rawText.proxyKind;
+      }
+    }
+
+    for (const field of ["balancePath", "catalog"]) {
+      if (state.touched.has(field)) result[field] = String(state.rawText[field] ?? "").trim();
+    }
+
+    for (const field of state.touched) {
+      if (field in result) continue;
+      if (Object.prototype.hasOwnProperty.call(state.draft, field)) {
+        result[field] = state.draft[field];
+      }
+    }
+
+    const cleaned = sanitizeNativeConfig(result);
+    nativeModalError("");
+    el.nativeDialogSave.disabled = true;
+    try {
+      if (state.scope === "global") {
+        const ok = await persistGlobalNativeDefaults(cleaned);
+        if (ok) closeNativeModal();
+      } else {
+        const row = rows.find((r) => r._key === state.rowKey);
+        if (!row) { closeNativeModal(); return; }
+        const ok = await persistSiteNativeDefaults(row, cleaned);
+        if (ok) closeNativeModal();
+      }
+    } finally {
+      el.nativeDialogSave.disabled = false;
+    }
+  }
+
   // ---- Main Render ----
 
   function updateChrome() {
@@ -1352,6 +2637,9 @@
     document.title = dict.title;
     el.title.textContent = dict.title;
     el.subtitle.textContent = dict.subtitle;
+    const globalCount = countNativeOverrides(options.nativeDefaults);
+    el.btnGlobalNative.textContent = globalCount ? `${dict.globalNativeBtn} · ${globalCount}` : dict.globalNativeBtn;
+    el.btnGlobalNative.disabled = busy;
     el.btnAdd.textContent = dict.add;
     el.btnAdd.disabled = busy || rows.length >= MAX_SITES;
     el.btnAddBottom.textContent = dict.addBottom;
@@ -1364,7 +2652,7 @@
     el.btnConnectService.disabled = busy;
     el.jsonBox.hidden = !showJson;
     if (showJson) {
-      el.jsonPreview.textContent = JSON.stringify(rowsToOptions(rows), null, 2);
+      el.jsonPreview.textContent = JSON.stringify(previewOptionsJson(), null, 2);
     }
   }
 
@@ -1635,7 +2923,7 @@
           subEl.textContent = nextHost || dict.sitePlaceholder;
         }
         if (showJson) {
-          el.jsonPreview.textContent = JSON.stringify(rowsToOptions(rows), null, 2);
+          el.jsonPreview.textContent = JSON.stringify(previewOptionsJson(), null, 2);
         }
       };
 
@@ -1781,6 +3069,15 @@
       const tbRight = document.createElement("div");
       tbRight.className = "panel-toolbar-right";
 
+      const siteOverrideCount = countNativeOverrides(row.nativeDefaults);
+      const btnSiteNative = document.createElement("button");
+      btnSiteNative.type = "button";
+      btnSiteNative.className = "btn btn-sm " + (siteOverrideCount ? "btn-subtle" : "btn-ghost");
+      btnSiteNative.textContent = siteOverrideCount ? `${dict.siteNativeBtn} · ${siteOverrideCount}` : dict.siteNativeBtn;
+      btnSiteNative.disabled = busy;
+      btnSiteNative.addEventListener("click", () => openNativeModal({ scope: "site", row }));
+      tbRight.append(btnSiteNative);
+
       toolbar.append(tbLeft, tbRight);
       panel.append(toolbar);
 
@@ -1876,8 +3173,46 @@
 
   // ---- Event Listeners ----
 
+  el.btnGlobalNative.addEventListener("click", () => openNativeModal({ scope: "global" }));
   el.btnAdd.addEventListener("click", addDraftRow);
   el.btnAddBottom.addEventListener("click", addDraftRow);
+  el.nativeDialogClose.addEventListener("click", closeNativeModal);
+  el.nativeDialogCancel.addEventListener("click", closeNativeModal);
+  el.nativeDialogSave.addEventListener("click", saveNativeModal);
+  el.nativeDialogReset.addEventListener("click", () => {
+    if (!nativeModal) return;
+    const base = nativeBaseFor(nativeModal.scope);
+    nativeModal.draft = {};
+    nativeModal.touched.clear();
+    nativeModal.headerRows = headersToPairs(base.headers);
+    const k = proxyKindOf(base.proxy);
+    nativeModal.rawText = {
+      contexts: base.contexts || "",
+      maxConcurrency: base.maxConcurrency == null ? "" : String(base.maxConcurrency),
+      maxAccounts: base.maxAccounts == null ? "" : String(base.maxAccounts),
+      maxRPM: base.maxRPM == null ? "" : String(base.maxRPM),
+      maxSessions: base.maxSessions == null ? "" : String(base.maxSessions),
+      queueLimit: base.queueLimit == null ? "" : String(base.queueLimit),
+      queueWait: base.queueWait == null ? "" : String(base.queueWait),
+      firstToken: base.firstToken == null ? "" : String(base.firstToken),
+      priceRate: base.priceRate == null ? "" : String(base.priceRate),
+      topUpRate: base.topUpRate == null ? "" : String(base.topUpRate),
+      rateReadHours: base.rateReadHours == null ? "" : String(base.rateReadHours),
+      balancePath: base.balancePath || "",
+      extraBody: formatExtraBody(base.extraBody),
+      replyHeaders: Array.isArray(base.replyHeaders) ? base.replyHeaders.join(", ") : "",
+      passHeaders: Array.isArray(base.passHeaders) ? base.passHeaders.join(", ") : "",
+      proxyKind: k,
+      proxyUrl: k === "custom" ? base.proxy : "",
+      catalog: base.catalog || "",
+    };
+    nativeModalError("");
+    renderNativeModal();
+  });
+  el.nativeDialog.addEventListener("close", () => {
+    nativeModal = null;
+    reportSizeLater();
+  });
   el.btnConnectService.addEventListener("click", () => connectToService({ mintIfNeeded: true }));
   el.btnOtherSignIn.addEventListener("click", () => {
     openSignInKey = openSignInKey === "__other__" ? "" : "__other__";
@@ -1912,6 +3247,7 @@
         lang = String(nextTheme?.lang || "zh").toLowerCase();
         render();
         if (pendingPlan && el.dialog.open) renderConfirmDialog(pendingPlan);
+        if (nativeModal && el.nativeDialog.open) renderNativeModal();
       });
       if (typeof window.magpie.onAction === "function") {
         window.magpie.onAction((action) => {

@@ -20,6 +20,7 @@ function loadUiHelpers() {
 test('package.json declares valid Magpie page, settings panel, provider action, and bundled ui assets', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(pkg.files.includes('ui'));
+  assert.ok(pkg.files.includes('native-config.mjs'));
   assert.equal(pkg.magpie.page.file, 'ui/settings.html');
   assert.equal(pkg.magpie.page.icon, 'ui/icon.svg');
   assert.ok(fs.existsSync(path.join(ROOT, pkg.magpie.page.file)));
@@ -42,6 +43,8 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(html.includes('<script src="app.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="style.css">'));
   assert.ok(html.includes('<dialog id="confirmation"'));
+  assert.ok(html.includes('<dialog id="native-config-dialog"'));
+  assert.ok(html.includes('id="btn-global-native"'));
   // No top-level global Save button or detached "Manage providers" entry banner
   assert.equal(html.includes('id="btn-save"'), false);
   assert.equal(html.includes('id="btn-native-sync"'), false);
@@ -134,7 +137,17 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(badCheck.errors[1].site, 'bad-url');
   assert.equal(badCheck.errors[2].site, 'bad-url');
   assert.equal(badCheck.errors[3].icon, 'bad-icon');
-  assert.deepEqual(badCheck.errors[4], {});
+  // Native defaults helper & site-level nativeDefaults round-trip
+  assert.deepEqual(structuredClone(ui.BUILTIN_NATIVE_DEFAULTS), { modelSelection: 'all', unlisted: true });
+  assert.deepEqual(structuredClone(ui.parseContextsText('128k, gpt-5=1m')), { map: { '*': 128000, 'gpt-5': 1000000 } });
+  const withNative = ui.optionsToRows({
+    sites: [
+      { id: 'wyz', name: 'WYZ', site: 'https://wyz.example.com', nativeDefaults: { unlisted: false, topUpRate: 0.07, maxConcurrency: 5 } },
+    ],
+  });
+  assert.equal(ui.countNativeOverrides(withNative[0].nativeDefaults), 3);
+  const roundTripped = structuredClone(ui.rowsToOptions(withNative));
+  assert.deepEqual(roundTripped.sites[0].nativeDefaults, { unlisted: false, topUpRate: 0.07, maxConcurrency: 5 });
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {

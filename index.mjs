@@ -6,8 +6,10 @@ import {
   isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
   readAvailableGroups, readKeyList, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
-import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isImageOnlyModel } from "./models.mjs"
+import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
+import { sanitizeNativeConfig } from "./native-config.mjs"
+import { groupKeys } from "./native-providers.mjs"
 import { startNativeSettings } from "./native-settings.mjs"
 import { createAccountSettings } from "./settings-accounts.mjs"
 
@@ -1217,7 +1219,8 @@ function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
   const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
   const icon = validateIconValue(entry.icon)
   const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
-  return { id, name, explicitName: Boolean(rawName), site, icon, autoIcon }
+  const nativeDefaults = sanitizeNativeConfig(entry.nativeDefaults)
+  return { id, name, explicitName: Boolean(rawName), site, icon, autoIcon, ...(Object.keys(nativeDefaults).length ? { nativeDefaults } : {}) }
 }
 
 function resolveProviderSlots(options) {
@@ -1481,6 +1484,59 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   }
 }
 
+/** Fetch chat-capable model IDs per target card so new native providers start with all models selected. */
+async function fetchNativeModels(site, keys, mode, { signal } = {}) {
+  const groups = groupKeys(keys)
+  const entries = [...groups.entries()]
+  if (!entries.length) return new Map()
+  const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(10_000) : undefined
+  const effSignal = timeout && signal ? AbortSignal.any([signal, timeout]) : signal ?? timeout
+  const perGroup = new Map()
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      const idx = cursor++
+      if (idx >= entries.length) return
+      const [groupKey, members] = entries[idx]
+      const chosen = members.find((k) => k?.key)
+      if (!chosen) continue
+      try {
+        const items = await request(site, "/v1/models", {
+          token: chosen.key, format: "openai", signal: effSignal, timeoutMs: 6_000,
+        })
+        const ids = []
+        const seen = new Set()
+        for (const item of Array.isArray(items) ? items : []) {
+          if (!isChatModelItem(item)) continue
+          const id = item.id.trim()
+          if (seen.has(id)) continue
+          seen.add(id)
+          ids.push(id)
+        }
+        if (ids.length) perGroup.set(groupKey, ids)
+      } catch {
+        // Best-effort: if /v1/models is unavailable, Magpie can still fetch models later.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker))
+  if (mode === "site") {
+    const merged = []
+    const seen = new Set()
+    for (const ids of perGroup.values()) {
+      for (const id of ids) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        merged.push(id)
+      }
+    }
+    const out = new Map()
+    if (merged.length) out.set("site", merged)
+    return out
+  }
+  return perGroup
+}
+
 /** Start the native settings service after the plugin page passes a temporary capability. */
 async function nativeSettings(input, options, slots) {
   const lease = options?.nativeSyncSession
@@ -1489,6 +1545,7 @@ async function nativeSettings(input, options, slots) {
   const configured = Number(options?.nativeSyncPort)
   const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT
   const flights = new Map()
+  const globalNativeDefaults = sanitizeNativeConfig(options?.nativeDefaults)
 
   /** Log completed changes without exposing their credentials. */
   async function log(message, level = "info") {
@@ -1497,6 +1554,8 @@ async function nativeSettings(input, options, slots) {
 
   const accountSettings = createAccountSettings({
     input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, credentialsChanged, credentialUpdate,
+    globalNativeDefaults,
+    fetchNativeModels,
     siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
     /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */
     async readKeys(auth, opts) {
