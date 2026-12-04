@@ -8,6 +8,7 @@ import { MODEL_DEFAULTS, catalogFromSources, isImageOnlyModel } from "./models.m
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
 
 const LABEL = "Sub2API"
+const MAX_EXTRA_SITES = 16
 const LEGACY_MARKER = "@sub2api:"
 const NAMESPACE_TOKEN = /^([gk])([A-Za-z0-9._~%-]{1,200})(?::k([A-Za-z0-9._~%-]{1,200}))?$/
 const SITE_META_CACHE_TTL = 30 * 60 * 1000
@@ -1008,15 +1009,78 @@ const TOKEN_PROMPTS = [
   PROTOCOL_PROMPT,
 ]
 
-export default async function Sub2APIPlugin(input, options) {
+function cleanProviderName(value, fallback = LABEL) {
+  if (typeof value !== "string") return fallback
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60)
+  return cleaned || fallback
+}
+
+function normalizePinnedSite(value) {
+  if (typeof value !== "string" || !value.trim()) return ""
+  try { return normalizeSite(value) } catch { return "" }
+}
+
+function normalizeProviderId(raw, fallbackIndex, used) {
+  let slug = typeof raw === "string"
+    ? raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^[-_]+|[-_]+$/g, "")
+    : ""
+  if (slug === ID) slug = ""
+  if (slug.startsWith(`${ID}-`)) slug = slug.slice(ID.length + 1)
+  if (!slug || !/^[a-z0-9]/.test(slug)) slug = `site-${fallbackIndex}`
+  const base = `${ID}-${slug}`.slice(0, 48).replace(/[-_]+$/, "") || `${ID}-site-${fallbackIndex}`
+  let candidate = base
+  for (let n = 2; used.has(candidate); n++) {
+    const suffix = `-${n}`
+    candidate = `${base.slice(0, 48 - suffix.length)}${suffix}`
+  }
+  used.add(candidate)
+  return candidate
+}
+
+function normalizeSiteSlots(options) {
+  if (!isObject(options) || !Array.isArray(options.sites)) return []
+  const used = new Set([ID])
+  const slots = []
+  for (const entry of options.sites) {
+    if (slots.length >= MAX_EXTRA_SITES) break
+    if (!isObject(entry)) continue
+    const site = normalizePinnedSite(entry.site)
+    const rawId = typeof entry.id === "string" ? entry.id.trim() : ""
+    const rawName = typeof entry.name === "string" ? entry.name.trim() : ""
+    if (!site && !rawId && !rawName) continue
+    let host = ""
+    if (site) {
+      try { host = new URL(site).host } catch {}
+    }
+    const index = slots.length + 1
+    const id = normalizeProviderId(rawId || rawName || host, index, used)
+    const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
+    const icon = validateIconValue(entry.icon)
+    const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
+    slots.push({ id, name, site, icon, autoIcon })
+  }
+  return slots
+}
+
+function createSub2APIProvider(input, options, slotConfig = null) {
+  const providerId = slotConfig?.id || ID
+  const providerName = cleanProviderName(slotConfig ? slotConfig.name : options?.name, LABEL)
+  const pinnedSite = slotConfig ? slotConfig.site : normalizePinnedSite(options?.site)
+  const explicitIcon = validateIconValue(slotConfig?.icon || options?.icon)
   const syncFlights = new Map()
-  const siteMetaAuto = autoSiteMetaEnabled(input, options)
-  let discoveredIcon = ""
+  const siteMetaAuto = typeof slotConfig?.autoIcon === "boolean"
+    ? slotConfig.autoIcon
+    : autoSiteMetaEnabled(input, options)
+  let discoveredIcon = explicitIcon || ""
+
+  const accountPrompts = pinnedSite ? PROMPTS.filter((prompt) => prompt.key !== "site") : PROMPTS
+  const tokenPrompts = pinnedSite ? TOKEN_PROMPTS.filter((prompt) => prompt.key !== "site") : TOKEN_PROMPTS
+  const resolveInputSite = (inputs) => normalizeSite(pinnedSite || inputs?.site)
 
   const attachSiteMeta = async (site, result, { signal } = {}) => {
     if (!result || result.type !== "success" || !siteMetaAuto) return result
     const found = await ensureSiteMeta(site, { signal, enabled: true })
-    if (found.icon) discoveredIcon = found.icon
+    if (!explicitIcon && found.icon) discoveredIcon = found.icon
     const merged = mergeSiteMeta(result, site, found)
     if (merged.changed && isObject(merged.auth?.metadata)) {
       result.metadata = merged.auth.metadata
@@ -1035,11 +1099,15 @@ export default async function Sub2APIPlugin(input, options) {
     return await attachSiteMeta(site, result, { signal })
   }
 
+  const persistAuth = async (updated) => {
+    try { await input?.client?.auth?.set?.({ path: { id: providerId }, body: updated }) } catch {}
+  }
+
   return {
     config(config) {
       config.provider ??= {}
-      config.provider[ID] ??= {
-        name: LABEL,
+      config.provider[providerId] ??= {
+        name: providerName,
         npm: "@ai-sdk/openai-compatible",
         api: "https://sub2api.invalid/v1",
         models: {},
@@ -1047,28 +1115,28 @@ export default async function Sub2APIPlugin(input, options) {
     },
 
     auth: {
-      provider: ID,
+      provider: providerId,
       get icon() {
-        return discoveredIcon || undefined
+        return explicitIcon || discoveredIcon || undefined
       },
       methods: [
         {
           type: "api",
           keyless: true,
-          label: "Sub2API 站点账号",
-          prompts: PROMPTS,
+          label: `${providerName} 站点账号`,
+          prompts: accountPrompts,
           async ask(inputs) {
             const answers = isObject(inputs) ? inputs : {}
-            if (!nonEmpty(answers.site)) return PROMPT_BY_KEY.site
+            if (!pinnedSite && !nonEmpty(answers.site)) return PROMPT_BY_KEY.site
             if (!nonEmpty(answers.email) || !String(answers.email).includes("@")) return PROMPT_BY_KEY.email
             if (!nonEmpty(answers.password)) return PROMPT_BY_KEY.password
             if (!OPERATIONS.has(answers.operation)) return PROMPT_BY_KEY.operation
             if (!PROTOCOLS.has(answers.protocol)) return PROMPT_BY_KEY.protocol
-            return await askOperationFollowUp(answers, () => login(normalizeSite(answers.site), answers.email, answers.password, {}))
+            return await askOperationFollowUp(answers, () => login(resolveInputSite(answers), answers.email, answers.password, {}))
           },
           async authorize(inputs, { signal } = {}) {
             try {
-              const site = normalizeSite(inputs?.site)
+              const site = resolveInputSite(inputs)
               const operation = operationChoice(inputs?.operation)
               if (operation === "delete" && inputs?.deleteConfirm !== "yes") {
                 return { type: "failed", error: "API key deletion was not confirmed." }
@@ -1083,19 +1151,19 @@ export default async function Sub2APIPlugin(input, options) {
         {
           type: "api",
           keyless: true,
-          label: "Sub2API 浏览器令牌（Turnstile / 验证码站点）",
-          prompts: TOKEN_PROMPTS,
+          label: `${providerName} 浏览器令牌（Turnstile / 验证码站点）`,
+          prompts: tokenPrompts,
           async ask(inputs) {
             const answers = isObject(inputs) ? inputs : {}
-            if (!nonEmpty(answers.site)) return SITE_PROMPT
+            if (!pinnedSite && !nonEmpty(answers.site)) return SITE_PROMPT
             if (!nonEmpty(answers.token)) return TOKEN_PROMPT
             if (!OPERATIONS.has(answers.operation)) return OPERATION_PROMPT
             if (!PROTOCOLS.has(answers.protocol)) return PROTOCOL_PROMPT
-            return await askOperationFollowUp(answers, () => loginWithToken(normalizeSite(answers.site), answers.token, {}))
+            return await askOperationFollowUp(answers, () => loginWithToken(resolveInputSite(answers), answers.token, {}))
           },
           async authorize(inputs, { signal } = {}) {
             try {
-              const site = normalizeSite(inputs?.site)
+              const site = resolveInputSite(inputs)
               const operation = operationChoice(inputs?.operation)
               if (operation === "delete" && inputs?.deleteConfirm !== "yes") {
                 return { type: "failed", error: "API key deletion was not confirmed." }
@@ -1112,15 +1180,15 @@ export default async function Sub2APIPlugin(input, options) {
       async loader(getAuth) {
         const initial = await getAuth()
         let baseURL = ""
-        try { baseURL = apiBase(meta(initial, "site")) } catch {}
+        try { baseURL = apiBase(meta(initial, "site") || pinnedSite) } catch {}
         const initialKey = savedApiKeys(initial)[0]?.key ?? ""
         return {
           baseURL,
           apiKey: initialKey,
           async fetch(input, init = {}) {
             const auth = await getAuth()
-            const site = meta(auth, "site")
-            if (!site) return badTarget("sub2api_site_missing", "Sub2API 站点缺失，请重新登录")
+            const site = meta(auth, "site") || pinnedSite
+            if (!site) return badTarget("sub2api_site_missing", `${providerName} 站点缺失，请重新登录`)
             return runModelRequest({ input, init, site, auth })
           },
         }
@@ -1128,47 +1196,36 @@ export default async function Sub2APIPlugin(input, options) {
 
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
-        return usageOnce(auth, {
-          signal,
-          save: async (updated) => {
-            try { await input?.client?.auth?.set?.({ path: { id: ID }, body: updated }) } catch {}
-          },
-        })
+        return usageOnce(auth, { signal, save: persistAuth })
       },
 
       async checkin(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
-        return checkinOnce(auth, {
-          signal,
-          save: async (updated) => {
-            try { await input?.client?.auth?.set?.({ path: { id: ID }, body: updated }) } catch {}
-          },
-        })
+        return checkinOnce(auth, { signal, save: persistAuth })
       },
     },
 
     provider: {
-      id: ID,
+      id: providerId,
       async models(provider, { auth, signal } = {}) {
         if (!auth) return {}
-        const site = meta(auth, "site"), protocol = protocolChoice(meta(auth, "protocol"))
-        if (!site) throw new Error("Sub2API 站点缺失，请重新登录")
-        const savedIcon = validateIconValue(meta(auth, "siteIcon"))
-        if (savedIcon) discoveredIcon = savedIcon
+        const site = meta(auth, "site") || pinnedSite, protocol = protocolChoice(meta(auth, "protocol"))
+        if (!site) throw new Error(`${providerName} 站点缺失，请重新登录`)
+        if (!explicitIcon) {
+          const savedIcon = validateIconValue(meta(auth, "siteIcon"))
+          if (savedIcon) discoveredIcon = savedIcon
+        }
         let keys = savedApiKeys(auth), effectiveAuth = auth
         if (hasPanelAuth(auth)) {
-          const save = async (updated) => {
-            try { await input?.client?.auth?.set?.({ path: { id: ID }, body: updated }) } catch {}
-          }
-          const synced = await syncPanelKeys(auth, { signal, save, flights: syncFlights })
+          const synced = await syncPanelKeys(auth, { signal, save: persistAuth, flights: syncFlights })
           keys = synced.keys
           effectiveAuth = synced.auth
           if (!keys.some((key) => key.usable)) {
             if (synced.authoritative) return {}
-            throw new Error("Sub2API 模型 Key 缺失，请重新登录")
+            throw new Error(`${providerName} 模型 Key 缺失，请重新登录`)
           }
         } else if (!keys.length) {
-          throw new Error("Sub2API 模型 Key 缺失，请重新登录")
+          throw new Error(`${providerName} 模型 Key 缺失，请重新登录`)
         }
         const modelErrors = []
         try {
@@ -1179,21 +1236,48 @@ export default async function Sub2APIPlugin(input, options) {
           rememberRoutes(effectiveAuth, catalog.routes)
           if (siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
             const found = await ensureSiteMeta(site, { signal, enabled: true })
-            if (found.icon) discoveredIcon = found.icon
+            if (!explicitIcon && found.icon) discoveredIcon = found.icon
             const merged = mergeSiteMeta(effectiveAuth, site, found)
-            if (merged.changed) {
-              try { await input?.client?.auth?.set?.({ path: { id: ID }, body: merged.auth }) } catch {}
-            }
+            if (merged.changed) await persistAuth(merged.auth)
           }
           return catalog.models
         } catch {
           const detail = describeModelListErrors(modelErrors)
-          throw new Error(detail ? `Sub2API 模型列表读取失败：${detail}` : "Sub2API 模型列表读取失败")
+          throw new Error(detail ? `${providerName} 模型列表读取失败：${detail}` : `${providerName} 模型列表读取失败`)
         }
       },
     },
   }
 }
+
+export default async function Sub2APIPlugin(input, options) {
+  return createSub2APIProvider(input, options, null)
+}
+
+function makeSiteSlot(index) {
+  return async function Sub2APISiteSlot(input, options) {
+    const slot = normalizeSiteSlots(options)[index]
+    if (!slot) return {}
+    return createSub2APIProvider(input, options, slot)
+  }
+}
+
+export const Sub2APISite1 = makeSiteSlot(0)
+export const Sub2APISite2 = makeSiteSlot(1)
+export const Sub2APISite3 = makeSiteSlot(2)
+export const Sub2APISite4 = makeSiteSlot(3)
+export const Sub2APISite5 = makeSiteSlot(4)
+export const Sub2APISite6 = makeSiteSlot(5)
+export const Sub2APISite7 = makeSiteSlot(6)
+export const Sub2APISite8 = makeSiteSlot(7)
+export const Sub2APISite9 = makeSiteSlot(8)
+export const Sub2APISite10 = makeSiteSlot(9)
+export const Sub2APISite11 = makeSiteSlot(10)
+export const Sub2APISite12 = makeSiteSlot(11)
+export const Sub2APISite13 = makeSiteSlot(12)
+export const Sub2APISite14 = makeSiteSlot(13)
+export const Sub2APISite15 = makeSiteSlot(14)
+export const Sub2APISite16 = makeSiteSlot(15)
 
 export const _internal = {
   protocolChoice, operationChoice, protocolNpm, protocolForAuth, protocolFromUrl, isImagesUrl,
@@ -1201,7 +1285,7 @@ export const _internal = {
   requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
-  describeModelListErrors,
+  describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots,
   clearSiteMetaCache: () => siteMetaCache.clear(),
   safeMessage, MODEL_DEFAULTS,
 }

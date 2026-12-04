@@ -82,10 +82,12 @@ async function hooks(input = {}) {
   return { value, saves };
 }
 
-test('index exports only the default factory and a non-callable _internal helper object', () => {
+test('index exports the default factory, optional multi-site slot factories, and a non-callable _internal helper object', async () => {
   assert.equal(typeof pluginModule.default, 'function');
   assert.equal(typeof pluginInternals, 'object');
-  assert.deepEqual(Object.keys(pluginModule).sort(), ['_internal', 'default']);
+  const expectedSlots = Array.from({ length: 16 }, (_, i) => `Sub2APISite${i + 1}`);
+  assert.deepEqual(Object.keys(pluginModule).sort(), [...expectedSlots, '_internal', 'default'].sort());
+  assert.deepEqual(await pluginModule.Sub2APISite1({}), {});
   assert.equal(pluginModule._internal.MODEL_DEFAULTS, MODEL_DEFAULTS);
 });
 

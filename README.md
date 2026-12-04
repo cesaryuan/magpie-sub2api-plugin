@@ -13,6 +13,7 @@
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
 - 自动识别图像模型（如 `gpt-image-*`、`dall-e-*`、`gemini-*-image*`、`*banana*`、`flux*`、`seedream*`、`imagen*` 以及声明仅输出图像的模型），在 Magpie 中单列为「图像模型」，并支持 `/v1/images/generations`、`/v1/images/edits`（含 `multipart/form-data`）与聊天生图回退路由。
+- 支持自定义供应商名称与多中转站独立供应商：通过插件 `options.name` 自定义默认供应商名称，并通过 `options.sites`（最多 16 个额外站点）把不同 Sub2API 中转站拆分成各自独立的 Magpie 供应商卡片，互不混淆图标、模型列表与路由。
 - 在 Magpie 中登录或刷新模型时自动获取站点图标与网站名称（优先读取站点 `/api/v1/settings/public` 的 `site_logo` / `site_name`，再回退解析首页 `<link rel="icon">`、`<title>` 与 `/favicon.ico`），在供应商卡片展示图标并在账号信息中显示网站名，便于区分多个中转站。
 - 查询站点账户余额。
 - 签到前先读取状态；只在签到功能启用且今天未签到时领取。
@@ -110,6 +111,37 @@ magpie plugin login sub2api
 登录后在 Magpie 供应商列表选择 **Sub2API**。模型来自账户中所有可用 Key 的站点分组，在代理中使用 `sub2api/<站点返回的模型 ID>`。同 ID 跨分组时使用带 `g<分组>[:k<Key编号>]/` 前缀的模型 ID（同时兼容旧的 `@sub2api:` 后缀），并为显示名称追加分组标签；单分组模型名称不变。再次登录可添加另一个站点或账户；每个账户独立使用自己的密钥和模型目录。
 
 生产环境请使用 HTTPS。需要每日签到时，再在 **设置 → 额度 → 预热与签到 → 插件 → Sub2API** 开启。
+
+## 自定义供应商名称与多个 Sub2API 中转站
+
+默认情况下插件只注册一个名为 **Sub2API** 的供应商（所有站点账号都挂在它下面）。如果你有多个 Sub2API 中转站、希望在 Magpie 里分别显示成独立供应商卡片（各自有独立名称、独立站点图标、独立模型列表和路由），可以在 Magpie 的 `plugins.json` 中为本插件配置 `options`（或运行 `magpie plugin options`）：
+
+```json
+{
+  "plugins": [
+    {
+      "spec": "github:gufeng0/sub2api-magpie-plugin",
+      "options": {
+        "name": "主中转站",
+        "site": "https://relaycore.cn",
+        "sites": [
+          { "id": "codekey", "name": "CodeKey", "site": "https://codekey.ai" },
+          { "id": "wishtoapp", "name": "码愿 WishToApp", "site": "https://sub2api.wishtoapp.com" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+配置说明：
+
+- `name`（可选）：自定义默认 `sub2api` 供应商的显示名称。
+- `site`（可选）：为默认供应商固定站点地址（配置后登录时无需再手动输入站点地址）。
+- `icon`（可选）：手动指定图标 HTTPS URL 或 `data:image/*`；未配置时自动从站点获取。
+- `sites`（可选，最多 16 个）：每个条目都会在 Magpie 中注册为独立的供应商（ID 自动规范化为 `sub2api-<id>`，如 `sub2api-codekey`、`sub2api-wishtoapp`），支持 `id`、`name`、`site`、`icon`、`autoIcon`。未配置 `sites` 时不会产生任何多余供应商。
+
+修改 `plugins.json` 后重启/重载 Magpie 生效。
 
 ## 凭据与模型
 
