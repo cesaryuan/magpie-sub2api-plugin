@@ -7,6 +7,92 @@ export const MODEL_DEFAULTS = {
 const BLOCKED_IDS = new Set(["__proto__", "constructor", "prototype"])
 const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
 const LEGACY_MARKER = "@sub2api:"
+const IMAGES_API_MARKERS = [
+  "gpt-image",
+  "chatgpt-image",
+  "dall-e",
+  "imagen",
+  "imagine",
+  "qwen-image",
+  "wanx",
+  "wan2",
+  "seedream",
+  "cogview",
+  "flux",
+  "stable-diffusion",
+  "sdxl",
+  "kolors",
+  "hidream",
+  "sensenova-u1",
+  "hy-image",
+  "h3-image",
+]
+
+function bareModelId(id) {
+  const lower = String(id ?? "").toLowerCase()
+  const slash = lower.lastIndexOf("/")
+  return slash >= 0 ? lower.slice(slash + 1) : lower
+}
+
+function isVideoModelId(id) {
+  const lower = String(id ?? "").toLowerCase()
+  if (lower.includes("sora")) return true
+  const words = lower.split(/[^a-z0-9]+/)
+  return words.some((word) => word === "video" || word === "t2v" || word === "i2v")
+}
+
+function isImagesApiModelId(id) {
+  const lower = String(id ?? "").toLowerCase()
+  if (!lower || isVideoModelId(lower)) return false
+  const bare = bareModelId(lower)
+  if (bare === "z-image" || bare.startsWith("z-image-")) return true
+  return IMAGES_API_MARKERS.some((marker) => lower.includes(marker))
+}
+
+function outputModalitiesOf(item) {
+  const candidates = [
+    item?.modalities?.output,
+    item?.output_modalities,
+    item?.architecture?.output_modalities,
+  ]
+  for (const list of candidates) {
+    if (!Array.isArray(list) || !list.length) continue
+    const normalized = list
+      .filter((entry) => typeof entry === "string")
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean)
+    if (normalized.length) return normalized
+  }
+  const capsOut = item?.capabilities?.output
+  if (capsOut && typeof capsOut === "object" && !Array.isArray(capsOut)) {
+    const keys = Object.keys(capsOut)
+      .filter((key) => capsOut[key] === true)
+      .map((key) => key.trim().toLowerCase())
+    if (keys.length) return keys
+  }
+  return null
+}
+
+function isDeclaredImageOnly(item) {
+  const outputs = outputModalitiesOf(item)
+  if (outputs) {
+    return outputs.includes("image") && !outputs.includes("text") && !outputs.includes("video")
+  }
+  const type = typeof item?.type === "string" ? item.type.trim().toLowerCase() : ""
+  if (type === "image" || type === "image_generation" || type === "image-generation") return true
+  const kind = typeof item?.model_type === "string" ? item.model_type.trim().toLowerCase() : ""
+  if (kind === "image" || kind === "image_generation" || kind === "image-generation") return true
+  return false
+}
+
+export function isImageOnlyModel(item) {
+  const id = typeof item === "string" ? item : item?.id
+  if (typeof id !== "string" || !id.trim()) return false
+  if (isVideoModelId(id)) return false
+  if (isImagesApiModelId(id)) return true
+  if (item && typeof item === "object") return isDeclaredImageOnly(item)
+  return false
+}
 
 function encodeId(value) {
   return encodeURIComponent(String(value))
@@ -37,7 +123,8 @@ function itemValue(item) {
   const context = [item.context_length, item.context_window].find(positive)
   const output = [item.max_output_tokens, item.max_tokens].find(positive)
   const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : id
-  return { id, name, context, output }
+  const imageOnly = isImageOnlyModel(item)
+  return { id, name, context, output, imageOnly }
 }
 
 function mergeItem(current, next) {
@@ -54,6 +141,7 @@ function mergeItem(current, next) {
     output: positive(current.output) && positive(next.output)
       ? Math.max(current.output, next.output)
       : positive(current.output) ? current.output : next.output,
+    imageOnly: Boolean(current.imageOnly || next.imageOnly),
   }
 }
 
@@ -102,6 +190,8 @@ function buildCatalog(sources, options = {}) {
       if (used.has(exposedId) || BLOCKED_IDS.has(exposedId)) continue
       used.add(exposedId)
       const item = entry.item
+      const imageOnly = Boolean(item.imageOnly)
+      const modelNpm = imageOnly ? "@ai-sdk/openai-compatible" : entry.npm
       const displayName = entries.length > 1 ? `${item.name} \u00b7 ${groupLabel(entry)}` : item.name
       const model = {
         id: exposedId,
@@ -110,27 +200,36 @@ function buildCatalog(sources, options = {}) {
           context: positive(item.context) ? item.context : MODEL_DEFAULTS.limit.context,
           output: positive(item.output) ? item.output : MODEL_DEFAULTS.limit.output,
         },
-        capabilities: {
-          temperature: true,
-          toolcall: true,
-          reasoning: true,
-          input: { text: true },
-          output: { text: true },
-        },
-        tool_call: true,
-        reasoning: true,
+        capabilities: imageOnly
+          ? {
+              temperature: false,
+              toolcall: false,
+              reasoning: false,
+              input: { text: true, image: true },
+              output: { text: false, image: true },
+            }
+          : {
+              temperature: true,
+              toolcall: true,
+              reasoning: true,
+              input: { text: true },
+              output: { text: true },
+            },
+        tool_call: !imageOnly,
+        reasoning: !imageOnly,
       }
       if (entries.length > 1 && namespaced) {
         model.former = [`${upstreamId}${LEGACY_MARKER}${apiToken}`]
       }
       if (typeof options.apiUrl === "string" && options.apiUrl) {
-        model.api = { id: apiId, url: options.apiUrl, npm: entry.npm }
+        model.api = { id: apiId, url: options.apiUrl, npm: modelNpm }
       }
       Object.defineProperty(models, exposedId, { value: model, enumerable: true, configurable: true, writable: true })
       const route = {
         id: upstreamId,
-        npm: entry.npm,
+        npm: modelNpm,
         keys: entry.keyIds,
+        ...(imageOnly ? { imageOnly: true } : {}),
       }
       Object.defineProperty(routes, apiId, { value: route, enumerable: true, configurable: true, writable: true })
     }

@@ -4,7 +4,7 @@ import {
   isAmbiguousMutation, login, meta, normalizeSite, readAvailableGroups, readKeyList,
   request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
-import { MODEL_DEFAULTS, catalogFromSources } from "./models.mjs"
+import { MODEL_DEFAULTS, catalogFromSources, isImageOnlyModel } from "./models.mjs"
 
 const LABEL = "Sub2API"
 const LEGACY_MARKER = "@sub2api:"
@@ -82,6 +82,14 @@ function protocolFromUrl(raw) {
     if (/\/chat\/completions\/?$/.test(path)) return "@ai-sdk/openai-compatible"
   } catch {}
   return undefined
+}
+
+function isImagesUrl(raw) {
+  try {
+    const path = new URL(raw instanceof Request ? raw.url : String(raw)).pathname.toLowerCase()
+    return /\/images\/(?:generations|edits|variations)\/?$/.test(path)
+  } catch {}
+  return false
 }
 
 function parseNamespaceToken(token) {
@@ -364,17 +372,18 @@ function resolveRouteKeys(auth, ids) {
   return ids.map((id) => byId.get(String(id))).filter(Boolean)
 }
 
-function selectRouteForRequest(auth, apiId, npm) {
+function selectRouteForRequest(auth, apiId, npm, opts = {}) {
+  const images = opts?.images === true
   const keys = savedApiKeys(auth)
   if (!keys.length) return { error: errorBody(401, "sub2api_model_key_missing", "Sub2API 模型 Key 缺失，请重新登录") }
   const routes = authRoutes(auth)
   const route = apiId && own(routes, apiId) && isObject(routes[apiId]) ? routes[apiId] : null
   if (route) {
-    if (npm && route.npm && route.npm !== npm) {
+    if (!images && npm && route.npm && route.npm !== npm) {
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
     const candidates = resolveRouteKeys(auth, route.keys)
-      .filter((key) => !npm || protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+      .filter((key) => images || !npm || protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
     if (candidates.length) return { key: candidates[0], apiId, raw: typeof route.id === "string" ? route.id : apiId }
   }
   const parsed = parseNamespacedApiId(apiId)
@@ -387,17 +396,111 @@ function selectRouteForRequest(auth, apiId, npm) {
         const preferred = candidates.find((key) => sameId(key.id, parsed.keyId))
         if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
       }
-      const matching = npm ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm) : candidates
+      const matching = !images && npm
+        ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
+        : candidates
       if (matching.length) return { key: matching[0], apiId, raw: parsed.raw }
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
   }
-  if (npm) {
+  if (!images && npm) {
     const candidates = keys.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)
     if (candidates.length) return { key: candidates[0], apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
     return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
   }
+  if (images) {
+    const preferred = keys.find((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) !== "@ai-sdk/anthropic")
+    if (preferred) return { key: preferred, apiId, raw: route && typeof route.id === "string" ? route.id : apiId }
+  }
   return { key: keys[0], apiId, raw: apiId }
+}
+
+function headerValue(headers, name) {
+  if (!headers) return ""
+  if (typeof headers.get === "function") return headers.get(name) || ""
+  if (Array.isArray(headers)) {
+    const target = name.toLowerCase()
+    const pair = headers.find((entry) => Array.isArray(entry) && String(entry[0]).toLowerCase() === target)
+    return pair ? String(pair[1] ?? "") : ""
+  }
+  if (isObject(headers)) {
+    const target = name.toLowerCase()
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === target) return String(v ?? "")
+    }
+  }
+  return ""
+}
+
+function requestContentType(input, init) {
+  const fromInit = headerValue(init?.headers, "content-type")
+  if (fromInit) return fromInit
+  if (input instanceof Request) return input.headers.get("content-type") || ""
+  return ""
+}
+
+function extractMultipartBoundary(contentType) {
+  if (typeof contentType !== "string" || !/multipart\/form-data/i.test(contentType)) return ""
+  const match = /;\s*boundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i.exec(contentType)
+  return match ? (match[1] ?? match[2] ?? "").trim() : ""
+}
+
+function indexOfBytes(haystack, needle, from = 0) {
+  if (!needle.length || from < 0 || from + needle.length > haystack.length) return -1
+  outer: for (let i = from; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) continue outer
+    }
+    return i
+  }
+  return -1
+}
+
+function findMultipartModelSpan(bytes, boundary) {
+  if (!(bytes instanceof Uint8Array) || !bytes.byteLength || !boundary) return null
+  const enc = new TextEncoder()
+  const delim = enc.encode(`--${boundary}`)
+  const crlf2 = enc.encode("\r\n\r\n")
+  const lf2 = enc.encode("\n\n")
+  let pos = indexOfBytes(bytes, delim, 0)
+  while (pos >= 0) {
+    let cursor = pos + delim.length
+    if (bytes[cursor] === 0x2d && bytes[cursor + 1] === 0x2d) break
+    if (bytes[cursor] === 0x0d && bytes[cursor + 1] === 0x0a) cursor += 2
+    else if (bytes[cursor] === 0x0a) cursor += 1
+    else break
+    let sepLen = 4
+    let headerEnd = indexOfBytes(bytes, crlf2, cursor)
+    if (headerEnd < 0) {
+      headerEnd = indexOfBytes(bytes, lf2, cursor)
+      sepLen = 2
+    }
+    if (headerEnd < 0) break
+    const headerText = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(cursor, headerEnd))
+    const valueStart = headerEnd + sepLen
+    const nextPos = indexOfBytes(bytes, delim, valueStart)
+    if (nextPos < 0) break
+    let valueEnd = nextPos
+    if (valueEnd >= 2 && bytes[valueEnd - 2] === 0x0d && bytes[valueEnd - 1] === 0x0a) valueEnd -= 2
+    else if (valueEnd >= 1 && bytes[valueEnd - 1] === 0x0a) valueEnd -= 1
+    if (/content-disposition\s*:[^\r\n]*\bname\s*=\s*(?:"model"|'model'|model(?:\s*;|\s*$))/i.test(headerText) &&
+        !/\bfilename\s*=/i.test(headerText)) {
+      const value = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(valueStart, valueEnd))
+      return { start: valueStart, end: valueEnd, value }
+    }
+    pos = nextPos
+  }
+  return null
+}
+
+async function bodyBytes(body) {
+  if (body instanceof Uint8Array) return body
+  if (body instanceof ArrayBuffer) return new Uint8Array(body)
+  if (typeof body === "string") return new TextEncoder().encode(body)
+  if (body && typeof body === "object" && typeof body.arrayBuffer === "function") {
+    return new Uint8Array(await body.arrayBuffer())
+  }
+  return null
 }
 
 function bodyText(body) {
@@ -405,11 +508,26 @@ function bodyText(body) {
   if (body instanceof Uint8Array) return new TextDecoder().decode(body)
   if (body instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(body))
   if (typeof URLSearchParams !== "undefined" && body instanceof URLSearchParams) return body.get("model") ? JSON.stringify({ model: body.get("model") }) : undefined
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const model = body.get("model")
+    return typeof model === "string" && model ? JSON.stringify({ model }) : undefined
+  }
   if (body && typeof body === "object" && typeof body.text === "function") return body.text()
   return undefined
 }
 
 async function requestModelId(input, init) {
+  const boundary = extractMultipartBoundary(requestContentType(input, init))
+  if (boundary) {
+    try {
+      let bytes = null
+      if (init && own(init, "body")) bytes = await bodyBytes(init.body)
+      else if (input instanceof Request && input.body) bytes = new Uint8Array(await input.clone().arrayBuffer())
+      const span = findMultipartModelSpan(bytes, boundary)
+      if (span && typeof span.value === "string" && span.value) return span.value
+    } catch {}
+    return undefined
+  }
   let text
   try {
     if (init && own(init, "body")) text = await bodyText(init.body)
@@ -428,6 +546,21 @@ async function requestModelId(input, init) {
 
 async function rewriteModelBody(request, apiId, rawId) {
   if (!apiId || !rawId || apiId === rawId) return request
+  const boundary = extractMultipartBoundary(request.headers.get("content-type") || "")
+  if (boundary) {
+    let bytes
+    try { bytes = new Uint8Array(await request.clone().arrayBuffer()) } catch { return request }
+    const span = findMultipartModelSpan(bytes, boundary)
+    if (!span || span.value !== apiId) return request
+    const replacement = new TextEncoder().encode(rawId)
+    const next = new Uint8Array(bytes.byteLength - (span.end - span.start) + replacement.byteLength)
+    next.set(bytes.subarray(0, span.start), 0)
+    next.set(replacement, span.start)
+    next.set(bytes.subarray(span.end), span.start + replacement.byteLength)
+    const headers = new Headers(request.headers)
+    headers.delete("content-length")
+    return new Request(request, { body: next, headers })
+  }
   let text
   try { text = await request.clone().text() } catch { return request }
   let parsed
@@ -472,8 +605,9 @@ function modelRequest(input, init = {}, site, key) {
 
 async function runModelRequest({ input, init, site, auth }) {
   const apiId = await requestModelId(input, init)
-  const npm = protocolFromUrl(input)
-  const selected = selectRouteForRequest(auth, apiId, npm)
+  const images = isImagesUrl(input)
+  const npm = images ? undefined : protocolFromUrl(input)
+  const selected = selectRouteForRequest(auth, apiId, npm, { images })
   if (selected.error) return selected.error
   const built = modelRequest(input, init, site, selected.key.key)
   if (built.error) return built.error
@@ -862,8 +996,9 @@ export default async function Sub2APIPlugin(input) {
 }
 
 export const _internal = {
-  protocolChoice, operationChoice, protocolNpm, protocolForAuth, protocolFromUrl,
+  protocolChoice, operationChoice, protocolNpm, protocolForAuth, protocolFromUrl, isImagesUrl,
   modelRequest, runModelRequest, selectRouteForRequest, parseNamespacedApiId,
-  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources,
+  requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
+  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
   safeMessage, MODEL_DEFAULTS,
 }

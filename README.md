@@ -10,6 +10,7 @@
 - 登录后，插件随 Magpie 的模型目录刷新同步站点新增、停用或删除的 Key，不用重新添加账号。
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
+- 自动识别图像模型（如 `gpt-image-*`、`dall-e-*`、`flux*`、`seedream*`、`imagen*` 以及声明仅输出图像的模型），在 Magpie 中单列为「图像模型」，并支持 `/v1/images/generations` 与 `/v1/images/edits`（含 `multipart/form-data`）。
 - 查询站点账户余额。
 - 签到前先读取状态；只在签到功能启用且今天未签到时领取。
 
@@ -58,6 +59,8 @@
 因此同一原始模型 ID 在不同分组/协议下不会误用其他分组的 Key。若请求路径的协议与所选分组平台不一致，插件返回 404，而不是把请求发给错误的分组。旧账户只有 `auth.key`、没有分组信息时仍可工作；无法确定分组时会按请求路径和已知平台选择 Key。
 
 登录时选择的“模型协议”仍可强制覆盖自动判断：选 `messages`、`responses` 或 `chat` 后，所有模型都按该协议暴露。通常保留 `auto`。
+
+图像模型（`gpt-image-*`、`dall-e-*`、`chatgpt-image-*`、`flux*`、`seedream*`、`imagen*`、`qwen-image*`、`cogview*`、`wanx*`、`sdxl*` 等，或上游 `/v1/models` 显式声明仅输出图像的模型）会自动标记为仅图像输出并使用 `@ai-sdk/openai-compatible`，以便 Magpie 将其识别并单列到 **图像模型** 区域，请求也会自动路由到对应的 `/v1/images/generations` 与 `/v1/images/edits`（支持 JSON 与 `multipart/form-data`）。
 
 ## 签到兼容性
 
