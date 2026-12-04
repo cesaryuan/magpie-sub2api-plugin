@@ -7,7 +7,8 @@ import {
 import { MODEL_DEFAULTS, catalogFromSources } from "./models.mjs"
 
 const LABEL = "Sub2API"
-const MARKER = "@sub2api:"
+const LEGACY_MARKER = "@sub2api:"
+const NAMESPACE_TOKEN = /^([gk])([A-Za-z0-9._~%-]{1,200})(?::k([A-Za-z0-9._~%-]{1,200}))?$/
 const OPERATION_OPTIONS = [
   { label: "使用现有 Key（默认）", value: "use" },
   { label: "新增 API Key", value: "add" },
@@ -83,12 +84,8 @@ function protocolFromUrl(raw) {
   return undefined
 }
 
-function parseNamespacedApiId(value) {
-  if (typeof value !== "string") return null
-  const at = value.lastIndexOf(MARKER)
-  if (at <= 0 || at + MARKER.length >= value.length) return null
-  const raw = value.slice(0, at), token = value.slice(at + MARKER.length)
-  const match = /^([gk])([A-Za-z0-9._~%-]{1,200})(?::k([A-Za-z0-9._~%-]{1,200}))?$/.exec(token)
+function parseNamespaceToken(token) {
+  const match = NAMESPACE_TOKEN.exec(token)
   if (!match) return null
   let id, keyId
   try {
@@ -96,7 +93,28 @@ function parseNamespacedApiId(value) {
     keyId = match[3] ? decodeURIComponent(match[3]) : match[1] === "k" ? id : undefined
   } catch { return null }
   if (!id || id.length > 200 || (keyId && keyId.length > 200)) return null
-  return { apiId: value, raw, kind: match[1], id, ...(keyId ? { keyId } : {}) }
+  return { kind: match[1], id, ...(keyId ? { keyId } : {}) }
+}
+
+function isStrictPrefixToken(parsed) {
+  if (parsed.kind === "g") return Boolean(parsed.keyId) || /^\d+$/.test(parsed.id)
+  return /^\d+$/.test(parsed.id) || parsed.id === "active"
+}
+
+function parseNamespacedApiId(value) {
+  if (typeof value !== "string") return null
+  const at = value.lastIndexOf(LEGACY_MARKER)
+  if (at > 0 && at + LEGACY_MARKER.length < value.length) {
+    const raw = value.slice(0, at)
+    const parsed = parseNamespaceToken(value.slice(at + LEGACY_MARKER.length))
+    if (parsed) return { apiId: value, raw, ...parsed, strict: true }
+  }
+  const slash = value.indexOf("/")
+  if (slash <= 0 || slash + 1 >= value.length) return null
+  const parsed = parseNamespaceToken(value.slice(0, slash))
+  if (!parsed) return null
+  const raw = value.slice(slash + 1)
+  return { apiId: value, raw, ...parsed, strict: isStrictPrefixToken(parsed) }
 }
 
 function selectableKeyId(id) {
@@ -364,13 +382,15 @@ function selectRouteForRequest(auth, apiId, npm) {
     let candidates = parsed.kind === "g"
       ? keys.filter((key) => key.groupId !== undefined && sameId(key.groupId, parsed.id))
       : keys.filter((key) => sameId(key.id, parsed.id))
-    if (parsed.keyId) {
-      const preferred = candidates.find((key) => sameId(key.id, parsed.keyId))
-      if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
+    if (candidates.length || parsed.strict) {
+      if (parsed.keyId) {
+        const preferred = candidates.find((key) => sameId(key.id, parsed.keyId))
+        if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
+      }
+      const matching = npm ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm) : candidates
+      if (matching.length) return { key: matching[0], apiId, raw: parsed.raw }
+      return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
-    const matching = npm ? candidates.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm) : candidates
-    if (matching.length) return { key: matching[0], apiId, raw: parsed.raw }
-    return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
   }
   if (npm) {
     const candidates = keys.filter((key) => protocolNpm(protocolChoice(meta(auth, "protocol")), key.platform) === npm)

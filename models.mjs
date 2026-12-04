@@ -1,12 +1,12 @@
 export const MODEL_DEFAULTS = {
-  limit: { context: 200000, output: 8192 },
+  limit: { context: 0, output: 0 },
   tool_call: true,
   reasoning: true,
 }
 
 const BLOCKED_IDS = new Set(["__proto__", "constructor", "prototype"])
 const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
-const MARKER = "@sub2api:"
+const LEGACY_MARKER = "@sub2api:"
 
 function encodeId(value) {
   return encodeURIComponent(String(value))
@@ -97,7 +97,7 @@ function buildCatalog(sources, options = {}) {
       const group = entry.token
       const chosenKey = entry.keyIds[0]
       const apiToken = group.startsWith("g") && chosenKey ? `${group}:k${encodeId(chosenKey)}` : group
-      const apiId = namespaced ? `${upstreamId}${MARKER}${apiToken}` : upstreamId
+      const apiId = namespaced ? `${apiToken}/${upstreamId}` : upstreamId
       const exposedId = entries.length === 1 ? upstreamId : apiId
       if (used.has(exposedId) || BLOCKED_IDS.has(exposedId)) continue
       used.add(exposedId)
@@ -119,6 +119,9 @@ function buildCatalog(sources, options = {}) {
         },
         tool_call: true,
         reasoning: true,
+      }
+      if (entries.length > 1 && namespaced) {
+        model.former = [`${upstreamId}${LEGACY_MARKER}${apiToken}`]
       }
       if (typeof options.apiUrl === "string" && options.apiUrl) {
         model.api = { id: apiId, url: options.apiUrl, npm: entry.npm }

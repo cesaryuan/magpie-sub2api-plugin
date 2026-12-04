@@ -222,7 +222,7 @@ test('provider.models fetches /v1/models with the model key and builds per-accou
     const claude = models['claude-synthetic'];
     assert.equal(claude.id, 'claude-synthetic');
     assert.equal(claude.api.url, `${SITE}/v1`);
-    assert.equal(claude.api.id, 'claude-synthetic@sub2api:kactive');
+    assert.equal(claude.api.id, 'kactive/claude-synthetic');
     assert.equal(claude.api.npm, '@ai-sdk/anthropic');
     assert.deepEqual(claude.limit, { context: 123456, output: 4096 });
     assert.equal(claude.capabilities.toolcall, true);
@@ -230,7 +230,8 @@ test('provider.models fetches /v1/models with the model key and builds per-accou
     assert.equal(claude.tool_call, true);
     assert.equal(claude.reasoning, true);
     assert.equal(claude.cost, undefined);
-    assert.deepEqual(models['gpt-synthetic'].limit, { context: 200000, output: 8192 });
+    assert.equal(claude.former, undefined);
+    assert.deepEqual(models['gpt-synthetic'].limit, { context: 0, output: 0 });
     assert.equal(q.calls.length, 1);
     assert.equal(String(q.calls[0].input), `${SITE}/v1/models`);
     assert.equal(q.calls[0].init.headers.authorization, `Bearer ${MODEL_KEY}`);
@@ -369,23 +370,28 @@ test('provider.models merges every saved key and namespaces conflicting API ids 
   try {
     const models = await value.provider.models({}, { auth });
     assert.deepEqual(Object.keys(models).sort(), [
-      'claude-only', 'gpt-only', 'shared-model@sub2api:g1:k11', 'shared-model@sub2api:g2:k22'
+      'claude-only', 'g1:k11/shared-model', 'g2:k22/shared-model', 'gpt-only'
     ]);
-    assert.equal(models['claude-only'].api.id, 'claude-only@sub2api:g1:k11');
+    assert.equal(models['claude-only'].api.id, 'g1:k11/claude-only');
     assert.equal(models['claude-only'].api.npm, '@ai-sdk/anthropic');
-    assert.equal(models['gpt-only'].api.id, 'gpt-only@sub2api:g2:k22');
+    assert.equal(models['claude-only'].former, undefined);
+    assert.equal(models['gpt-only'].api.id, 'g2:k22/gpt-only');
     assert.equal(models['gpt-only'].api.npm, '@ai-sdk/openai');
-    const sharedMessages = models['shared-model@sub2api:g1:k11'];
-    const sharedResponses = models['shared-model@sub2api:g2:k22'];
-    assert.equal(sharedMessages.api.id, 'shared-model@sub2api:g1:k11');
-    assert.equal(sharedResponses.api.id, 'shared-model@sub2api:g2:k22');
+    const sharedMessages = models['g1:k11/shared-model'];
+    const sharedResponses = models['g2:k22/shared-model'];
+    assert.equal(sharedMessages.api.id, 'g1:k11/shared-model');
+    assert.equal(sharedResponses.api.id, 'g2:k22/shared-model');
+    assert.deepEqual(sharedMessages.former, ['shared-model@sub2api:g1:k11']);
+    assert.deepEqual(sharedResponses.former, ['shared-model@sub2api:g2:k22']);
     assert.equal(sharedMessages.api.npm, '@ai-sdk/anthropic');
     assert.equal(sharedResponses.api.npm, '@ai-sdk/openai');
     assert.equal(sharedMessages.name, 'Shared Model · 分组 Group One');
     assert.equal(sharedResponses.name, 'Shared Model · 分组 Group Two');
     assert.notEqual(sharedMessages.name, sharedResponses.name);
-    assert.equal(sharedMessages.limit.context, 200000);
+    assert.equal(sharedMessages.limit.context, 0);
+    assert.equal(sharedMessages.limit.output, 4096);
     assert.equal(sharedResponses.limit.context, 222222);
+    assert.equal(sharedResponses.limit.output, 0);
     assert.equal(q.calls.length, 2);
     const keys = q.calls.map((call) => call.init.headers.authorization).sort();
     assert.deepEqual(keys, [`Bearer ${MODEL_KEY}`, `Bearer ${MODEL_KEY_TWO}`].sort());
@@ -403,7 +409,7 @@ test('loader decodes a group namespace, strips it from the body and uses that gr
         { id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true, remaining: 0 }
       ],
       modelRoutes: {
-        'shared-model@sub2api:g2': { id: 'shared-model', npm: '@ai-sdk/openai', keys: ['22'] }
+        'g2/shared-model': { id: 'shared-model', npm: '@ai-sdk/openai', keys: ['22'] }
       }
     }
   };
@@ -412,7 +418,7 @@ test('loader decodes a group namespace, strips it from the body and uses that gr
   try {
     const request = new Request(`${SITE}/v1/responses`, {
       method: 'POST',
-      body: JSON.stringify({ model: 'shared-model@sub2api:g2', input: 'hello' }),
+      body: JSON.stringify({ model: 'g2/shared-model', input: 'hello' }),
       headers: { 'content-type': 'application/json', 'x-api-key': 'stale-key', 'proxy-authorization': 'stale-proxy' }
     });
     const result = await loader.fetch(request);
@@ -433,7 +439,7 @@ test('loader rejects a namespaced model whose group protocol does not match the 
       site: SITE, accessToken: ACCESS, protocol: 'auto',
       apiKeys: [{ id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true, remaining: 0 }],
       modelRoutes: {
-        'shared-model@sub2api:g2': { id: 'shared-model', npm: '@ai-sdk/anthropic', keys: ['22'] }
+        'g2/shared-model': { id: 'shared-model', npm: '@ai-sdk/anthropic', keys: ['22'] }
       }
     }
   };
@@ -442,7 +448,7 @@ test('loader rejects a namespaced model whose group protocol does not match the 
   try {
     const request = new Request(`${SITE}/v1/responses`, {
       method: 'POST',
-      body: JSON.stringify({ model: 'shared-model@sub2api:g2' })
+      body: JSON.stringify({ model: 'g2/shared-model' })
     });
     const result = await loader.fetch(request);
     assert.equal(result.status, 404);
@@ -523,8 +529,8 @@ test('authorize add creates a key by login, re-reads keys, and returns the new d
     assert.equal(result.metadata.loginEmail, EMAIL);
     assert.equal(result.metadata.apiKeys.length, 2);
     assert.deepEqual(result.metadata.apiKeys.map((key) => key.id), [12, 11]);
-    assert.ok(result.metadata.modelRoutes['claude-model@sub2api:g1:k11']);
-    assert.deepEqual(result.metadata.modelRoutes['claude-model@sub2api:g1:k11'].keys.sort(), ['11', '12']);
+    assert.ok(result.metadata.modelRoutes['g1:k11/claude-model']);
+    assert.deepEqual(result.metadata.modelRoutes['g1:k11/claude-model'].keys.sort(), ['11', '12']);
     assert.equal(q.calls.filter((call) => call.init.method === 'POST' && String(call.input).endsWith('/api/v1/keys')).length, 1);
     const create = q.calls.find((call) => call.init.method === 'POST' && String(call.input).endsWith('/api/v1/keys'));
     assert.deepEqual(JSON.parse(create.init.body), { name: newName, group_id: 1 });
@@ -662,7 +668,7 @@ test('loader falls back to the group encoded in the API id without a stored rout
   const q = mockFetch(new Response('ok'));
   try {
     const request = new Request(`${SITE}/v1/responses`, {
-      method: 'POST', body: JSON.stringify({ model: 'gpt-synthetic@sub2api:g2', messages: [] })
+      method: 'POST', body: JSON.stringify({ model: 'g2/gpt-synthetic', messages: [] })
     });
     await loader.fetch(request);
     const sent = q.calls[0].input;
@@ -687,12 +693,105 @@ test('loader uses the key encoded after the group when same-group keys list diff
   const q = mockFetch(new Response('ok'));
   try {
     const request = new Request(`${SITE}/v1/responses`, {
-      method: 'POST', body: JSON.stringify({ model: 'model-b@sub2api:g1:k12', input: 'x' })
+      method: 'POST', body: JSON.stringify({ model: 'g1:k12/model-b', input: 'x' })
     });
     await loader.fetch(request);
     const sent = q.calls[0].input;
     assert.equal(sent.headers.get('authorization'), `Bearer ${MODEL_KEY_TWO}`);
     assert.deepEqual(JSON.parse(await sent.text()), { model: 'model-b', input: 'x' });
+  } finally { q.restore(); }
+});
+
+test('loader supports legacy @sub2api suffix, slash-containing upstream ids and plain vendor/model ids', async () => {
+  const { value } = await hooks();
+  const auth = {
+    type: 'api', key: MODEL_KEY,
+    metadata: {
+      site: SITE, protocol: 'auto',
+      apiKeys: [
+        { id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 1, unlimited: true, remaining: 0, active: true },
+        { id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true, remaining: 0 }
+      ]
+    }
+  };
+  const loader = await value.auth.loader(async () => auth);
+  const q = mockFetch(
+    new Response('legacy-ok'),
+    new Response('legacy-slash-ok'),
+    new Response('prefix-slash-ok'),
+    new Response('plain-google-ok'),
+    new Response('plain-kimi-ok')
+  );
+  try {
+    const r1 = await loader.fetch(new Request(`${SITE}/v1/responses`, {
+      method: 'POST', body: JSON.stringify({ model: 'shared-model@sub2api:g2:k22', input: 'a' })
+    }));
+    const r2 = await loader.fetch(new Request(`${SITE}/v1/responses`, {
+      method: 'POST', body: JSON.stringify({ model: 'google/gemini-2.5-pro@sub2api:g2:k22', input: 'b' })
+    }));
+    const r3 = await loader.fetch(new Request(`${SITE}/v1/responses`, {
+      method: 'POST', body: JSON.stringify({ model: 'g2:k22/google/gemini-2.5-pro', input: 'c' })
+    }));
+    const r4 = await loader.fetch(new Request(`${SITE}/v1/responses`, {
+      method: 'POST', body: JSON.stringify({ model: 'google/gemini-2.5-pro', input: 'd' })
+    }));
+    const r5 = await loader.fetch(new Request(`${SITE}/v1/responses`, {
+      method: 'POST', body: JSON.stringify({ model: 'kimi/k2', input: 'e' })
+    }));
+    assert.equal(await r1.text(), 'legacy-ok');
+    assert.equal(await r2.text(), 'legacy-slash-ok');
+    assert.equal(await r3.text(), 'prefix-slash-ok');
+    assert.equal(await r4.text(), 'plain-google-ok');
+    assert.equal(await r5.text(), 'plain-kimi-ok');
+    for (const call of q.calls) {
+      assert.equal(call.input.headers.get('authorization'), `Bearer ${MODEL_KEY_TWO}`);
+    }
+    assert.deepEqual(JSON.parse(await q.calls[0].input.text()), { model: 'shared-model', input: 'a' });
+    assert.deepEqual(JSON.parse(await q.calls[1].input.text()), { model: 'google/gemini-2.5-pro', input: 'b' });
+    assert.deepEqual(JSON.parse(await q.calls[2].input.text()), { model: 'google/gemini-2.5-pro', input: 'c' });
+    assert.deepEqual(JSON.parse(await q.calls[3].input.text()), { model: 'google/gemini-2.5-pro', input: 'd' });
+    assert.deepEqual(JSON.parse(await q.calls[4].input.text()), { model: 'kimi/k2', input: 'e' });
+  } finally { q.restore(); }
+});
+
+test('loader enforces strict prefix and legacy mismatch errors while supporting string group ids', async () => {
+  const { value } = await hooks();
+  const auth = {
+    type: 'api', key: MODEL_KEY,
+    metadata: {
+      site: SITE, protocol: 'auto',
+      apiKeys: [
+        { id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 'prod', unlimited: true, remaining: 0, active: true },
+        { id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true, remaining: 0 }
+      ]
+    }
+  };
+  const loader = await value.auth.loader(async () => auth);
+  let q = mockFetch();
+  try {
+    for (const model of ['g99/shared-model', 'g2:k22/shared-model', 'shared-model@sub2api:g2:k22']) {
+      const response = await loader.fetch(new Request(`${SITE}/v1/messages`, {
+        method: 'POST', body: JSON.stringify({ model, messages: [] })
+      }));
+      assert.equal(response.status, 404, `expected 404 for ${model}`);
+    }
+    assert.equal(q.calls.length, 0);
+  } finally { q.restore(); }
+
+  q = mockFetch(new Response('prod-keyed'), new Response('prod-plain'));
+  try {
+    const first = await loader.fetch(new Request(`${SITE}/v1/messages`, {
+      method: 'POST', body: JSON.stringify({ model: 'gprod:k11/claude-sonnet', messages: [] })
+    }));
+    const second = await loader.fetch(new Request(`${SITE}/v1/messages`, {
+      method: 'POST', body: JSON.stringify({ model: 'gprod/claude-sonnet', messages: [] })
+    }));
+    assert.equal(await first.text(), 'prod-keyed');
+    assert.equal(await second.text(), 'prod-plain');
+    assert.equal(q.calls[0].input.headers.get('authorization'), `Bearer ${MODEL_KEY}`);
+    assert.equal(q.calls[1].input.headers.get('authorization'), `Bearer ${MODEL_KEY}`);
+    assert.deepEqual(JSON.parse(await q.calls[0].input.text()), { model: 'claude-sonnet', messages: [] });
+    assert.deepEqual(JSON.parse(await q.calls[1].input.text()), { model: 'claude-sonnet', messages: [] });
   } finally { q.restore(); }
 });
 
@@ -712,8 +811,8 @@ test('provider.models keeps same-group keys per model in the API id namespace', 
   try {
     const models = await value.provider.models({}, { auth });
     assert.deepEqual(Object.keys(models).sort(), ['model-a', 'model-b']);
-    assert.equal(models['model-a'].api.id, 'model-a@sub2api:g1:k11');
-    assert.equal(models['model-b'].api.id, 'model-b@sub2api:g1:k12');
+    assert.equal(models['model-a'].api.id, 'g1:k11/model-a');
+    assert.equal(models['model-b'].api.id, 'g1:k12/model-b');
     assert.equal(models['model-a'].name, 'Model A');
     assert.equal(models['model-b'].name, 'Model B');
   } finally { q.restore(); }
@@ -739,11 +838,13 @@ test('colliding model names are group-labelled while API ids and routes stay dis
   );
   try {
     const models = await value.provider.models({}, { auth });
-    const messagesId = 'shared-model@sub2api:g1:k11';
-    const responsesId = 'shared-model@sub2api:g2:k22';
+    const messagesId = 'g1:k11/shared-model';
+    const responsesId = 'g2:k22/shared-model';
     assert.deepEqual(Object.keys(models).sort(), [messagesId, responsesId]);
     assert.equal(models[messagesId].api.id, messagesId);
     assert.equal(models[responsesId].api.id, responsesId);
+    assert.deepEqual(models[messagesId].former, ['shared-model@sub2api:g1:k11']);
+    assert.deepEqual(models[responsesId].former, ['shared-model@sub2api:g2:k22']);
     assert.equal(models[messagesId].api.npm, '@ai-sdk/anthropic');
     assert.equal(models[responsesId].api.npm, '@ai-sdk/openai');
     assert.equal(models[messagesId].name, 'Shared Model · 分组 Group One');

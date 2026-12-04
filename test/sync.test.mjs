@@ -124,7 +124,7 @@ test('panel auth without a key snapshot migrates and preserves the signed-in key
   );
   try {
     const models = await value.provider.models({}, { auth });
-    assert.equal(models['claude-migrated'].api.id, 'claude-migrated@sub2api:g1:k11');
+    assert.equal(models['claude-migrated'].api.id, 'g1:k11/claude-migrated');
     assert.equal(saves.length, 1);
     const saved = saves[0];
     assert.deepEqual(saved.path, { id: ID });
@@ -150,7 +150,7 @@ test('additions sync new usable keys, keep the explicit active key and invalidat
     apiKeyId: 11,
     apiPlatform: 'anthropic',
     apiKeys: oldKeys,
-    modelRoutes: { 'old-model@sub2api:g1:k11': { id: 'old-model', npm: '@ai-sdk/anthropic', keys: ['11'] } }
+    modelRoutes: { 'g1:k11/old-model': { id: 'old-model', npm: '@ai-sdk/anthropic', keys: ['11'] } }
   });
   const q = mockFetch(
     keysPage([
@@ -163,7 +163,7 @@ test('additions sync new usable keys, keep the explicit active key and invalidat
   try {
     const models = await value.provider.models({}, { auth });
     assert.deepEqual(Object.keys(models).sort(), [
-      'shared-model@sub2api:g1:k11', 'shared-model@sub2api:g2:k12'
+      'g1:k11/shared-model', 'g2:k12/shared-model'
     ]);
     assert.equal(saves.length, 1);
     const body = saves[0].body;
@@ -172,19 +172,19 @@ test('additions sync new usable keys, keep the explicit active key and invalidat
     assert.equal(body.metadata.apiPlatform, 'anthropic');
     assert.deepEqual(body.metadata.apiKeys.map((key) => key.id), [11, 12]);
     assert.equal(body.metadata.modelRoutes, undefined);
-    assert.ok(!JSON.stringify(body.metadata).includes('old-model@sub2api'));
+    assert.ok(!JSON.stringify(body.metadata).includes('g1:k11/old-model'));
 
     const loader = await value.auth.loader(async () => body);
     const upstream = mockFetch(new Response('messages-ok'), new Response('responses-ok'));
     try {
       const messages = await loader.fetch(new Request(`${SITE}/add/v1/messages`, {
         method: 'POST',
-        body: JSON.stringify({ model: 'shared-model@sub2api:g1:k11', messages: [] })
+        body: JSON.stringify({ model: 'g1:k11/shared-model', messages: [] })
       }));
       assert.equal(await messages.text(), 'messages-ok');
       const responses = await loader.fetch(new Request(`${SITE}/add/v1/responses`, {
         method: 'POST',
-        body: JSON.stringify({ model: 'shared-model@sub2api:g2:k12', input: 'x' })
+        body: JSON.stringify({ model: 'g2:k12/shared-model', input: 'x' })
       }));
       assert.equal(await responses.text(), 'responses-ok');
       assert.equal(upstream.calls[0].input.headers.get('authorization'), `Bearer ${MODEL_KEY}`);
@@ -206,7 +206,7 @@ test('removals sync the remaining usable key and replace an inactive explicit se
     apiKeyId: 12,
     apiPlatform: 'openai',
     apiKeys: oldKeys,
-    modelRoutes: { 'gone@sub2api:g2:k12': { id: 'gone', npm: '@ai-sdk/openai', keys: ['12'] } }
+    modelRoutes: { 'g2:k12/gone': { id: 'gone', npm: '@ai-sdk/openai', keys: ['12'] } }
   });
   const q = mockFetch(
     keysPage([keyItem({ id: 11, key: MODEL_KEY })]),
@@ -235,7 +235,7 @@ test('a successful empty key list clears keys, routes and model authorization', 
       id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 1, groupName: 'Group One',
       unlimited: true, remaining: 0
     }], 11),
-    modelRoutes: { 'claude-gone@sub2api:g1:k11': { id: 'claude-gone', npm: '@ai-sdk/anthropic', keys: ['11'] } }
+    modelRoutes: { 'g1:k11/claude-gone': { id: 'claude-gone', npm: '@ai-sdk/anthropic', keys: ['11'] } }
   });
   const q = mockFetch(keysPage([]));
   try {
@@ -353,7 +353,7 @@ test('a rotated refresh token is saved when the key list then fails', async () =
     id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 1, groupName: 'Group One',
     unlimited: true, remaining: 0
   }], 11);
-  const routes = { 'stable@sub2api:g1:k11': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } };
+  const routes = { 'g1:k11/stable': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } };
   const auth = panelAuth({ key: MODEL_KEY }, {
     site: `${SITE}/rotate-fail`,
     apiKeyId: 11,
@@ -451,7 +451,7 @@ test('an unchanged authoritative key snapshot causes no auth write', async () =>
     apiKeyId: 11,
     apiPlatform: 'anthropic',
     apiKeys: records,
-    modelRoutes: { 'stable@sub2api:g1:k11': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } }
+    modelRoutes: { 'g1:k11/stable': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } }
   });
   const q = mockFetch(
     keysPage([keyItem({ id: 11, key: MODEL_KEY, quota: 0, quota_used: 0 })]),
@@ -471,7 +471,7 @@ test('refreshed credentials are saved without replacing an unchanged key snapsho
     id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 1, groupName: 'Group One',
     unlimited: true, remaining: 0
   }], 11);
-  const routes = { 'stable@sub2api:g1:k11': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } };
+  const routes = { 'g1:k11/stable': { id: 'stable', npm: '@ai-sdk/anthropic', keys: ['11'] } };
   const auth = panelAuth({ key: MODEL_KEY }, {
     site: `${SITE}/refresh`,
     apiKeyId: 11,
