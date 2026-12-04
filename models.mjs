@@ -113,6 +113,23 @@ function labelText(value) {
     : ""
 }
 
+function parseRateMultiplier(...candidates) {
+  for (const value of candidates) {
+    let n
+    if (typeof value === "number") n = value
+    else if (typeof value === "string" && value.trim()) n = Number(value.trim())
+    else continue
+    if (Number.isFinite(n) && n >= 0 && n <= 10_000) return Number(n.toFixed(6))
+  }
+  return undefined
+}
+
+export function formatRateMultiplier(rate) {
+  const n = parseRateMultiplier(rate)
+  if (n === undefined) return ""
+  return `${Number(n.toFixed(4))}x`
+}
+
 function groupLabel(entry) {
   if (entry.groupName) return `分组 ${entry.groupName}`
   if (entry.groupId !== undefined && entry.groupId !== null) return `分组 ${entry.groupId}`
@@ -128,7 +145,15 @@ function itemValue(item) {
   const output = [item.max_output_tokens, item.max_tokens].find(positive)
   const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : id
   const imageOnly = isImageOnlyModel(item)
-  return { id, name, context, output, imageOnly }
+  const rateMultiplier = parseRateMultiplier(
+    item.effective_rate_multiplier,
+    item.resolved_rate_multiplier,
+    item.user_rate_multiplier,
+    item.rate_multiplier,
+    item.multiplier,
+    item.model_ratio,
+  )
+  return { id, name, context, output, imageOnly, ...(rateMultiplier !== undefined ? { rateMultiplier } : {}) }
 }
 
 function mergeItem(current, next) {
@@ -136,6 +161,7 @@ function mergeItem(current, next) {
   const realNames = [current.name, next.name]
     .filter((name) => typeof name === "string" && name && name !== current.id && name !== next.id)
     .sort()
+  const rateMultiplier = current.rateMultiplier !== undefined ? current.rateMultiplier : next.rateMultiplier
   return {
     id: current.id,
     name: realNames[0] ?? current.id,
@@ -146,6 +172,7 @@ function mergeItem(current, next) {
       ? Math.max(current.output, next.output)
       : positive(current.output) ? current.output : next.output,
     imageOnly: Boolean(current.imageOnly || next.imageOnly),
+    ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
   }
 }
 
@@ -160,10 +187,12 @@ function buildCatalog(sources, options = {}) {
       if (!item) continue
       if (!groups.has(item.id)) groups.set(item.id, new Map())
       const byGroup = groups.get(item.id)
+      const sourceRate = parseRateMultiplier(source.rateMultiplier, source.rate_multiplier)
       if (!byGroup.has(token)) {
         byGroup.set(token, {
           groupId: source.groupId,
           groupName: labelText(source.groupName),
+          ...(sourceRate !== undefined ? { rateMultiplier: sourceRate } : {}),
           npm: source.npm,
           item: null,
           keyIds: new Set(),
@@ -171,6 +200,7 @@ function buildCatalog(sources, options = {}) {
       }
       const entry = byGroup.get(token)
       if (!entry.groupName) entry.groupName = labelText(source.groupName)
+      if (entry.rateMultiplier === undefined && sourceRate !== undefined) entry.rateMultiplier = sourceRate
       entry.item = mergeItem(entry.item, item)
       if (typeof source.keyId === "number" || typeof source.keyId === "string") entry.keyIds.add(String(source.keyId))
     }
@@ -196,7 +226,9 @@ function buildCatalog(sources, options = {}) {
       const item = entry.item
       const imageOnly = Boolean(item.imageOnly)
       const modelNpm = imageOnly ? "@ai-sdk/openai-compatible" : entry.npm
-      const displayName = entries.length > 1 ? `${item.name} \u00b7 ${groupLabel(entry)}` : item.name
+      const baseName = entries.length > 1 ? `${item.name} \u00b7 ${groupLabel(entry)}` : item.name
+      const rateText = formatRateMultiplier(item.rateMultiplier !== undefined ? item.rateMultiplier : entry.rateMultiplier)
+      const displayName = rateText ? `${baseName} \u00b7 ${rateText}` : baseName
       const model = {
         id: exposedId,
         name: displayName,

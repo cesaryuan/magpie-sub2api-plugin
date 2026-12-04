@@ -4,7 +4,7 @@ import {
   isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
   readAvailableGroups, readKeyList, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
-import { MODEL_DEFAULTS, catalogFromSources, isImageOnlyModel } from "./models.mjs"
+import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
 
 const LABEL = "Sub2API"
@@ -142,14 +142,18 @@ function sameId(a, b) {
 function keyOptionLabel(key) {
   const platform = key.platform ? ` · ${key.platform}` : ""
   const group = key.groupName ? ` · ${key.groupName}` : key.groupId !== undefined ? ` · 分组 ${key.groupId}` : ""
+  const rate = formatRateMultiplier(key.rateMultiplier)
+  const ratePart = rate ? ` · ${rate}` : ""
   const name = key.name ? ` · ${key.name}` : ""
   const state = key.usable ? "" : " · 不可用"
-  return (`#${key.id}${group}${platform}${name}${state}`).slice(0, 180)
+  return (`#${key.id}${group}${platform}${ratePart}${name}${state}`).slice(0, 180)
 }
 
 function groupOptionLabel(group) {
   const platform = group.platform ? ` · ${group.platform}` : ""
-  return `#${group.id} · ${group.name}${platform}`.slice(0, 180)
+  const rate = formatRateMultiplier(group.rateMultiplier)
+  const ratePart = rate ? ` · ${rate}` : ""
+  return `#${group.id} · ${group.name}${platform}${ratePart}`.slice(0, 180)
 }
 
 function accountFingerprint(auth) {
@@ -212,6 +216,7 @@ function keyStateSignature(keys, activeId, activeKey) {
     .map((key) => [
       String(key.id), secretDigest(key.key), key.platform ?? "",
       hasId(key.groupId) ? String(key.groupId) : "", key.groupName ?? "",
+      typeof key.rateMultiplier === "number" && Number.isFinite(key.rateMultiplier) ? key.rateMultiplier : null,
       key.unlimited === true ? 1 : 0,
       typeof key.remaining === "number" && Number.isFinite(key.remaining) ? key.remaining : 0,
       key.expiresAt ?? null,
@@ -311,6 +316,27 @@ async function saveRotatedCredentials(auth, source, save) {
   return updated
 }
 
+async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
+  if (opts.enrichGroups !== true) return { auth, keys }
+  const needsRate = Array.isArray(keys) && keys.some((key) => key.usable && hasId(key.groupId) && key.rateMultiplier === undefined)
+  if (!needsRate) return { auth, keys }
+  try {
+    const groupsResult = await readAvailableGroups(auth, { signal: opts.signal, save: opts.save })
+    const byGroup = new Map(groupsResult.groups.map((group) => [String(group.id), group]))
+    for (const key of keys) {
+      if (!hasId(key.groupId)) continue
+      const group = byGroup.get(String(key.groupId))
+      if (!group) continue
+      if (key.rateMultiplier === undefined && group.rateMultiplier !== undefined) key.rateMultiplier = group.rateMultiplier
+      if (!key.groupName && group.name) key.groupName = group.name
+      if (!key.platform && group.platform) key.platform = group.platform
+    }
+    return { auth: groupsResult.auth ?? auth, keys }
+  } catch {
+    return { auth, keys }
+  }
+}
+
 async function runPanelSync(auth, opts) {
   let rotated = null, list
   try {
@@ -330,11 +356,16 @@ async function runPanelSync(auth, opts) {
     const kept = await saveRotatedCredentials(auth, list.auth, opts.save)
     return { keys: savedApiKeys(kept), auth: kept, authoritative: false }
   }
-  const usable = keys.filter((key) => key.usable)
+  const enriched = await enrichKeysWithGroupRates(list.auth ?? auth, keys, {
+    signal: opts.signal,
+    enrichGroups: opts.enrichGroups,
+    save: async (updated) => { rotated = updated },
+  })
+  const usable = enriched.keys.filter((key) => key.usable)
   const selected = selectSyncedKey(usable, auth)
   const effective = cappedKeys(usable, selected?.id)
   const invalidateRoutes = routeKeySignature(savedApiKeys(auth)) !== routeKeySignature(effective)
-  const updated = syncedAuth(list.auth ?? auth, effective, selected, invalidateRoutes)
+  const updated = syncedAuth(enriched.auth ?? auth, effective, selected, invalidateRoutes)
   if (invalidateRoutes) routeCache.delete(accountFingerprint(auth))
   if (authSyncChanged(auth, updated)) {
     try { await opts.save?.(updated) } catch {}
@@ -682,6 +713,7 @@ async function discoverModelSources(site, keys, protocol, opts = {}) {
           keyId: key.id,
           ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
           ...(key.groupName ? { groupName: key.groupName } : {}),
+          ...(key.rateMultiplier !== undefined ? { rateMultiplier: key.rateMultiplier } : {}),
         })
       } catch (error) {
         if (opts.signal?.aborted) throw error
@@ -806,10 +838,11 @@ function successResult(auth, keys, selected, { protocol, routes, siteIcon, siteN
 
 async function authorizeUse(site, auth, protocol, opts) {
   const list = await readKeyList(auth, opts)
-  const selected = selectBestKey(list.keys)
+  const enriched = await enrichKeysWithGroupRates(list.auth, list.keys, opts)
+  const selected = selectBestKey(enriched.keys)
   if (!selected) throw new ApiError("no_valid_key", "No usable Sub2API model API key was found; create or enable one on the site and try again.", { reason: "no_valid_key" })
-  const routes = await buildModelRoutes(site, list.keys, protocol, opts)
-  return successResult(list.auth, list.keys, selected, { protocol, routes })
+  const routes = await buildModelRoutes(site, enriched.keys, protocol, opts)
+  return successResult(enriched.auth, enriched.keys, selected, { protocol, routes })
 }
 
 function createdKey(keys, beforeIds, name, groupId) {
@@ -850,6 +883,7 @@ async function authorizeAdd(site, auth, inputs, protocol, opts) {
     if (key.groupId !== undefined && sameId(key.groupId, group.id)) {
       if (!key.platform && group.platform) key.platform = group.platform
       if (!key.groupName && group.name) key.groupName = group.name
+      if (key.rateMultiplier === undefined && group.rateMultiplier !== undefined) key.rateMultiplier = group.rateMultiplier
     }
   }
   const selected = selectBestKey(after.keys, created.id) || selectBestKey(after.keys)
@@ -1147,10 +1181,11 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   const completeAuthorize = async (site, auth, inputs, { signal } = {}) => {
     const operation = operationChoice(inputs?.operation)
     const protocol = protocolChoice(inputs?.protocol)
+    const opts = { signal, enrichGroups: siteMetaAuto }
     let result
-    if (operation === "use") result = await authorizeUse(site, auth, protocol, { signal })
-    else if (operation === "add") result = await authorizeAdd(site, auth, inputs, protocol, { signal })
-    else if (operation === "delete") result = await authorizeDelete(site, auth, inputs, protocol, { signal })
+    if (operation === "use") result = await authorizeUse(site, auth, protocol, opts)
+    else if (operation === "add") result = await authorizeAdd(site, auth, inputs, protocol, opts)
+    else if (operation === "delete") result = await authorizeDelete(site, auth, inputs, protocol, opts)
     else return { type: "failed", error: "Unsupported API key operation." }
     return await attachSiteMeta(site, result, { signal })
   }
@@ -1273,7 +1308,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
         }
         let keys = savedApiKeys(auth), effectiveAuth = auth
         if (hasPanelAuth(auth)) {
-          const synced = await syncPanelKeys(auth, { signal, save: persistAuth, flights: syncFlights })
+          const synced = await syncPanelKeys(auth, { signal, save: persistAuth, flights: syncFlights, enrichGroups: siteMetaAuto })
           keys = synced.keys
           effectiveAuth = synced.auth
           if (!keys.some((key) => key.usable)) {
@@ -1340,7 +1375,7 @@ export const _internal = {
   protocolChoice, operationChoice, protocolNpm, protocolForAuth, protocolFromUrl, isImagesUrl,
   modelRequest, runModelRequest, selectRouteForRequest, parseNamespacedApiId,
   requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
-  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
+  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel, formatRateMultiplier,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
   describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots, resolveProviderSlots,
   clearSiteMetaCache: () => siteMetaCache.clear(),

@@ -54,7 +54,7 @@
 - OpenAI / Grok → `@ai-sdk/openai`（Responses）
 - 其他或未知平台 → `@ai-sdk/openai-compatible`（Chat Completions）
 
-若某个模型的 API ID 同时出现在不同分组，插件会为每个分组暴露独立的 API ID，格式为 `g<分组>[:k<Key编号>]/原始ID`，例如 `g12:k11/claude-sonnet`。采用前缀形式后，Magpie 仍能取最后一个 `/` 之后的原始模型 ID 去匹配 `models.dev` 中的上下文窗口、最大输出、图像输入与推理档位等元数据；同时插件通过 `former` 字段和请求解析继续兼容旧的 `原始ID@sub2api:g<分组>[:k<Key编号>]` 配置。单分组模型的显示名称保持站点返回的原始名称；同一原始 ID 跨分组时，为避免模型选择器里出现无法区分的同名项，显示名称会追加安全的分组标签（优先分组名称，其次分组编号），例如 `Claude Sonnet · 分组 Group One`。请求到达插件时：
+若某个模型的 API ID 同时出现在不同分组，插件会为每个分组暴露独立的 API ID，格式为 `g<分组>[:k<Key编号>]/原始ID`，例如 `g12:k11/claude-sonnet`。采用前缀形式后，Magpie 仍能取最后一个 `/` 之后的原始模型 ID 去匹配 `models.dev` 中的上下文窗口、最大输出、图像输入与推理档位等元数据；同时插件通过 `former` 字段和请求解析继续兼容旧的 `原始ID@sub2api:g<分组>[:k<Key编号>]` 配置。单分组模型的显示名称保持站点返回的原始名称；同一原始 ID 跨分组时，为避免模型选择器里出现无法区分的同名项，显示名称会追加安全的分组标签（优先分组名称，其次分组编号），例如 `Claude Sonnet · 分组 Group One`。若站点在 Key/分组接口或 `/v1/models` 中返回了计费倍率（`rate_multiplier` / `effective_rate_multiplier` 等），显示名称末尾还会自动附带倍率标识（如 `· 0.5x`）。请求到达插件时：
 
 1. 从请求体的 `model` 解码出分组和（若存在）Key 编号；
 2. 优先选择该分组中列出该模型、协议匹配的可用 Key；

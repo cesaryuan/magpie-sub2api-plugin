@@ -563,17 +563,39 @@ function groupList(data) {
   }
   return null;
 }
+function parseRateMultiplier(...candidates) {
+  for (const value of candidates) {
+    let n;
+    if (typeof value === 'number') n = value;
+    else if (typeof value === 'string' && value.trim()) n = Number(value.trim());
+    else continue;
+    if (Number.isFinite(n) && n >= 0 && n <= 10_000) return Number(n.toFixed(6));
+  }
+  return undefined;
+}
 function groupValue(item) {
   if (!isObject(item)) return null;
   const id = safeKeyId(item.id);
   if (id === null) return null;
   const name = safeLabel(item.name, 80);
   const platform = nonEmpty(item.platform) ? safeLabel(item.platform, 40) : undefined;
+  const rateMultiplier = parseRateMultiplier(
+    item.effective_rate_multiplier,
+    item.resolved_rate_multiplier,
+    item.user_rate_multiplier,
+    item.rate_multiplier,
+    item.multiplier,
+  );
   if (item.status !== undefined && item.status !== null) {
     const status = typeof item.status === 'string' ? item.status.toLowerCase() : item.status;
     if (status !== 'active' && status !== 1) return null;
   }
-  return { id, name: name || `#${id}`, ...(platform ? { platform } : {}) };
+  return {
+    id,
+    name: name || `#${id}`,
+    ...(platform ? { platform } : {}),
+    ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+  };
 }
 
 function parseKeyItem(item) {
@@ -598,6 +620,17 @@ function parseKeyItem(item) {
   const groupName = safeLabel(nonEmpty(group.name) ? group.name : item.group_name, 80);
   const platform = nonEmpty(group.platform) ? safeLabel(group.platform, 40)
     : nonEmpty(item.platform) ? safeLabel(item.platform, 40) : undefined;
+  const rateMultiplier = parseRateMultiplier(
+    item.effective_rate_multiplier,
+    item.resolved_rate_multiplier,
+    item.user_rate_multiplier,
+    item.rate_multiplier,
+    group.effective_rate_multiplier,
+    group.resolved_rate_multiplier,
+    group.user_rate_multiplier,
+    group.rate_multiplier,
+    group.multiplier,
+  );
   const usable = Boolean(rawKey && active && !expired && !exhausted && quota !== undefined && used !== undefined);
   const result = {
     id, key: rawKey, name: safeLabel(item.name, 80), status, active, usable,
@@ -606,6 +639,7 @@ function parseKeyItem(item) {
     ...(groupId !== null ? { groupId } : {}),
     ...(groupName ? { groupName } : {}),
     ...(platform ? { platform } : {}),
+    ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
     ...(hasExpiry ? { expiresAt: item.expires_at } : {}),
   };
   // Why a parsed key is not usable, for callers that must tell an explicitly
@@ -772,6 +806,7 @@ export function savedApiKeys(auth, limit = MAX_SAVED_KEYS) {
         if (!Number.isFinite(expiry) || expiry <= Date.now()) continue;
       }
       if (item.unlimited === false && item.remaining === 0) continue;
+      const rateMultiplier = parseRateMultiplier(item.rateMultiplier, item.rate_multiplier);
       const record = {
         id, key,
         usable: true,
@@ -781,6 +816,7 @@ export function savedApiKeys(auth, limit = MAX_SAVED_KEYS) {
         ...(nonEmpty(item.platform) ? { platform: safeLabel(item.platform, 40) } : {}),
         ...(safeKeyId(item.groupId) !== null ? { groupId: safeKeyId(item.groupId) } : {}),
         ...(nonEmpty(item.groupName) ? { groupName: safeLabel(item.groupName, 80) } : {}),
+        ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
         ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
       };
       records.push(record);
@@ -810,15 +846,19 @@ export function savedKeyRecords(keys, activeId) {
     const bb = activeId !== undefined && String(activeId) === String(b.id) ? 1 : 0;
     return bb - aa;
   });
-  return ordered.slice(0, MAX_SAVED_KEYS).map((key) => ({
-    id: key.id, key: key.key,
-    ...(key.platform ? { platform: key.platform } : {}),
-    ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
-    ...(key.groupName ? { groupName: key.groupName } : {}),
-    unlimited: Boolean(key.unlimited), remaining: key.remaining,
-    ...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
-    ...(activeId !== undefined && String(activeId) === String(key.id) ? { active: true } : {}),
-  }));
+  return ordered.slice(0, MAX_SAVED_KEYS).map((key) => {
+    const rateMultiplier = parseRateMultiplier(key.rateMultiplier, key.rate_multiplier);
+    return {
+      id: key.id, key: key.key,
+      ...(key.platform ? { platform: key.platform } : {}),
+      ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
+      ...(key.groupName ? { groupName: key.groupName } : {}),
+      ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
+      unlimited: Boolean(key.unlimited), remaining: key.remaining,
+      ...(key.expiresAt !== undefined ? { expiresAt: key.expiresAt } : {}),
+      ...(activeId !== undefined && String(activeId) === String(key.id) ? { active: true } : {}),
+    };
+  });
 }
 
 function checkinStatus(data) {
