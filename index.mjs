@@ -6,7 +6,8 @@ import {
 } from "./internal.mjs"
 import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
-import { syncNativeProviders } from "./native-providers.mjs"
+import { startNativeSettings } from "./native-settings.mjs"
+import { createAccountSettings } from "./settings-accounts.mjs"
 
 const LABEL = "Sub2API"
 const MAX_EXTRA_SITES = 16
@@ -34,18 +35,7 @@ const PROTOCOL_OPTIONS = [
 const PROTOCOLS = new Set(["auto", "responses", "messages", "chat"])
 const ROUTE_CACHE_LIMIT = 32
 const routeCache = new Map()
-const NATIVE_SYNC_ACTIONS = [
-  {
-    id: "sync-native-group",
-    label: "按分组同步为原生供应商",
-    confirm: "每个分组同步为一张 Magpie 原生供应商卡片。再次同步会用站点的可用 Key 更新这些卡片。",
-  },
-  {
-    id: "sync-native-site",
-    label: "按站点同步为原生供应商",
-    confirm: "将此账户的所有分组同步到同一张 Magpie 原生供应商卡片，并在再次同步时更新 Key。同名模型共用原生路由，需区分分组时请选按分组同步。",
-  },
-]
+const NATIVE_SYNC_PORT = 38974
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const nonEmpty = (value) => typeof value === "string" && value.length > 0
@@ -1219,42 +1209,6 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
     try { await input?.client?.auth?.set?.({ path: { id: providerId }, body: updated }) } catch {}
   }
 
-  const nativeSync = input?.magpie?.cardActions === true && nonEmpty(input.directory)
-  /** Read a fresh key snapshot in this card's account scope before changing providers.json. */
-  async function syncNativeAccount(getAuth, _provider, { id, signal } = {}) {
-    if (!NATIVE_SYNC_ACTIONS.some((action) => action.id === id)) throw new Error("未知的供应商同步操作")
-    const auth = await getAuth()
-    const site = normalizeSite(meta(auth, "site") || pinnedSite)
-    const email = extractRawEmail(auth, site)
-    const identity = email.toLowerCase() || input.magpie.account?.(providerId) || providerId
-    const synced = await syncPanelKeys(auth, {
-      signal, save: persistAuth, flights: syncFlights, enrichGroups: true,
-    })
-    signal?.throwIfAborted()
-    if (!synced.authoritative) {
-      throw new Error("无法读取完整的 Sub2API Key 列表，请检查站点会话后重试")
-    }
-    const name = explicitName
-      ? providerName
-      : cleanSiteName(meta(synced.auth, "siteName")) || new URL(site).host
-    const result = syncNativeProviders({
-      configDir: input.directory,
-      site,
-      identity,
-      name,
-      icon: explicitIcon || discoveredIcon || meta(synced.auth, "siteIcon"),
-      keys: synced.liveKeys.map((key) => ({ ...key, protocol: nativeProtocol(synced.auth, key) })),
-      mode: id === "sync-native-group" ? "group" : "site",
-    })
-    const { created, updated, emptied } = result
-    const counts = `新增 ${created} 个，更新 ${updated} 个，清空失效 Key ${emptied} 个`
-    if (created || updated || emptied) {
-      try { await input.client?.app?.log?.({ body: { service: ID, level: "info", message: counts } }) } catch {}
-      return { message: `${counts}。可在 Magpie 的供应商页查看，首次使用可点获取模型。` }
-    }
-    return { message: "原生供应商已是最新状态" }
-  }
-
   return {
     config(config) {
       config.provider ??= {}
@@ -1348,17 +1302,8 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
-        const result = await usageOnce(auth, { signal, save: persistAuth })
-        const site = meta(auth, "site") || pinnedSite
-        if (!nativeSync || !site || !hasPanelAuth(auth)) return result
-        // Magpie identifies a usage action by its displayed account name. Raw
-        // usernames can repeat across relays under the same plugin provider.
-        const email = extractRawEmail(auth, site) || result.user
-        const user = email ? formatAccountLabel(email, site, cleanSiteName(meta(auth, "siteName"))) : result.user
-        return { ...result, user, actions: NATIVE_SYNC_ACTIONS }
+        return usageOnce(auth, { signal, save: persistAuth })
       },
-
-      ...(nativeSync ? { action: syncNativeAccount } : {}),
 
       async checkin(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
@@ -1411,9 +1356,56 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   }
 }
 
+/** Start the native settings service after the plugin page passes a temporary capability. */
+async function nativeSettings(input, options, slots) {
+  const lease = options?.nativeSyncSession
+  if (!input?.magpie || !input.directory || !/^[a-f0-9]{64}$/.test(lease?.key ?? "") ||
+      !Number.isFinite(lease.expires) || lease.expires <= Date.now() || lease.expires > Date.now() + 20 * 60_000) return
+  const configured = Number(options?.nativeSyncPort)
+  const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT
+  const flights = new Map()
+
+  /** Log completed changes without exposing their credentials. */
+  async function log(message, level = "info") {
+    try { await input.client?.app?.log?.({ body: { service: ID, level, message } }) } catch {}
+  }
+
+  const accountSettings = createAccountSettings({
+    input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, credentialsChanged, credentialUpdate,
+    siteMeta: ensureSiteMeta,
+    /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */
+    async readKeys(auth, opts) {
+      const result = await syncPanelKeys(auth, { ...opts, flights, enrichGroups: true })
+      if (!result.authoritative) throw new Error("无法读取完整的 Sub2API Key 列表，请检查站点会话后重试")
+      return { ...result, keys: result.liveKeys }
+    },
+    /** Use the same account format as Magpie's existing password and token sign-in hooks. */
+    makePluginAuth(auth, keys, selected, email) {
+      const rawAuth = { ...auth, metadata: { ...auth.metadata, email } }
+      const result = successResult(rawAuth, keys, selected, {
+        protocol: protocolChoice(meta(auth, "protocol")),
+        siteIcon: meta(auth, "siteIcon"),
+        siteName: meta(auth, "siteName"),
+      })
+      return { type: "api", key: result.key, metadata: result.metadata }
+    },
+  })
+  await startNativeSettings({
+    key: lease.key,
+    expires: lease.expires,
+    ...accountSettings,
+    /** Record the completed operation and its counts in the plugin log. */
+    applied({ created, updated, deleted }) {
+      log(`供应商设置已保存，新增 ${created.length} 个，更新 ${updated.length} 个，删除 ${deleted.length} 个`)
+    },
+  }, port, log)
+}
+
+/** Load the original provider and the settings service on hosts with a page session. */
 export default async function Sub2APIPlugin(input, options) {
-  const slot = resolveProviderSlots(options)[0]
-  return createSub2APIProvider(input, options, slot)
+  const slots = resolveProviderSlots(options)
+  await nativeSettings(input, options, slots)
+  return createSub2APIProvider(input, options, slots[0])
 }
 
 function makeSiteSlot(index) {

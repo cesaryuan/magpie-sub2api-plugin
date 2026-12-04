@@ -22,7 +22,13 @@
 
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
 
-    <p id="native-sync-hint" class="field-hint">要创建 Magpie 原生自定义供应商，请在「用量」页面打开已登录的 Sub2API 账号卡片，选择按站点或按分组同步。</p>
+    <section class="native-entry" aria-labelledby="native-sync-title">
+      <div>
+        <h2 id="native-sync-title">账号与供应商</h2>
+        <p id="native-sync-hint" class="field-hint">登录账号，添加插件供应商或原生供应商，也可切换现有模式。</p>
+      </div>
+      <button type="button" id="btn-native-sync" class="btn" disabled>管理供应商</button>
+    </section>
 
     <section id="sites-list" class="sites-list" aria-label="Sub2API sites"></section>
 

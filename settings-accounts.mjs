@@ -1,0 +1,267 @@
+import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
+import { cleanSiteName, compactPersistedIcon, validateIconValue } from "./icon.mjs"
+import {
+  applyNativeProviders, existingNativeModes, planNativeProviders, restoreNativeProviders, verifyNativePlan,
+} from "./native-providers.mjs"
+
+const ARCHIVE = "native-sub2api-session#"
+
+/** Hash the relay and account to identify a login without exposing its email in an auth key. */
+function accountId(site, email) {
+  return createHash("sha256").update(JSON.stringify([site, email.toLowerCase()])).digest("hex").slice(0, 24)
+}
+
+/** Read one Magpie JSON file, allowing a missing file for a fresh profile. */
+function readObject(dir, name) {
+  try {
+    const data = JSON.parse(readFileSync(path.join(dir, name), "utf8").replace(/^\uFEFF/, ""))
+    if (data && typeof data === "object" && !Array.isArray(data)) return data
+  } catch (error) {
+    if (error.code === "ENOENT") return {}
+  }
+  throw new Error(`无法读取 Magpie 的 ${name}`)
+}
+
+/** Report routing groups and the model picks last saved by Magpie that refer to deleted cards. */
+function referencesFor(dir, plan) {
+  if (!plan.references.size) return []
+  const applied = readObject(dir, "applied.json")
+  const references = []
+  /** Add known model references without exposing unrelated agent settings. */
+  function add(type, name, values) {
+    const models = [...new Set(values.filter((value) => {
+      if (typeof value !== "string") return false
+      const id = value.trim().replace(/^magpie\//, "").split("/")[0]
+      return plan.references.has(id)
+    }))]
+    if (models.length) references.push({ type, name, models })
+  }
+  for (const [agent, state] of Object.entries(applied)) add("agent", agent, Object.values(state?.fields ?? {}))
+  for (const group of plan.data.groups ?? []) {
+    add("group", group.name || group.id, [...(group.members ?? []), ...(group.match ?? []), group.pick])
+  }
+  for (const provider of plan.data.providers) {
+    if (provider) add("provider", provider.name || provider.id, provider.fallback ?? [])
+  }
+  return references
+}
+
+/** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
+export function createAccountSettings({
+  input, slots, readKeys, makePluginAuth, nativeProtocol, extractRawEmail, formatAccountLabel,
+  credentialsChanged, credentialUpdate, siteMeta,
+}) {
+  const dir = input.directory
+  const slotById = new Map(slots.map((slot) => [slot.id, slot]))
+  let applyQueue = Promise.resolve()
+
+  /** Recognize archived native accounts and plugin accounts that belong to these site slots. */
+  function state() {
+    const auths = readObject(dir, "plugin-auth.json")
+    const accounts = new Map()
+    for (const [key, auth] of Object.entries(auths)) {
+      const provider = key.split("#")[0]
+      const archived = key.startsWith(ARCHIVE)
+      const configured = slotById.get(provider)
+      const legacy = /^sub2api(?:-[a-z0-9_-]+)?$/.test(provider) && meta(auth, "loginEmail")
+      if (!archived && !configured && !legacy) continue
+      const rawSite = meta(auth, "site") || configured?.site
+      if (typeof rawSite !== "string" || !rawSite) continue
+      let site
+      try { site = normalizeSite(rawSite) } catch { continue }
+      const email = extractRawEmail(auth, site)
+      if (!email) continue
+      const id = accountId(site, email)
+      if (archived && key !== ARCHIVE + id) continue
+      if (!accounts.has(id)) accounts.set(id, { site, email, entries: [] })
+      accounts.get(id).entries.push({ key, auth, provider, archived, configured })
+    }
+    return { auths, accounts }
+  }
+
+  /** Pick the configured site for this URL and use an unpinned slot for manually entered URLs. */
+  function pickSlot(site, selected, existing) {
+    const candidates = [slotById.get(selected), slotById.get(existing)]
+    return candidates.find((slot) => slot && (!slot.site || slot.site === site)) ||
+      slots.find((slot) => slot.site === site) || slots.find((slot) => !slot.site)
+  }
+
+  /** Return only account labels, URLs and modes for display. */
+  function list() {
+    const found = state()
+    return {
+      sites: slots.filter((slot) => slot.site).map(({ id, name, site }) => ({ id, name, site })),
+      accounts: [...found.accounts].map(([id, account]) => {
+        const { site, email, entries } = account
+        const session = entries.find((entry) => entry.configured) || entries[0]
+        const modes = existingNativeModes(dir, site, email.toLowerCase())
+        if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
+        const remembered = meta(session.auth, "sub2apiMode")
+        return {
+          id, site, modes, mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
+          label: formatAccountLabel(email, site, cleanSiteName(meta(session.auth, "siteName"))),
+        }
+      }),
+    }
+  }
+
+  /** Persist credentials through Magpie's own auth store and change notification. */
+  async function put(key, auth) {
+    const client = input.client?.auth
+    if (!client) throw new Error("Magpie 无法保存插件账号")
+    if (auth) await client.set({ path: { id: key }, body: auth })
+    else await client.remove({ path: { id: key } })
+  }
+
+  /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
+  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune }) {
+    let found = state()
+    const current = found.accounts.get(selected)
+    const signal = AbortSignal.timeout(45_000)
+    const source = current?.entries.find((entry) => entry.configured) || current?.entries[0]
+    if (selected && !source) throw new Error("该账号已退出，请重新登录")
+    let site, auth
+    if (source) {
+      site = current.site
+      auth = source.auth
+    } else {
+      site = normalizeSite(slotById.get(slotId)?.site || address)
+      if (method === "password") auth = await login(site, enteredEmail?.trim(), password, { signal })
+      else if (method === "token") auth = await loginWithToken(site, token, { signal })
+      else throw new Error("请选择 Sub2API 登录方式")
+    }
+
+    const email = extractRawEmail(auth, site)
+    if (!email) throw new Error("无法识别站点账号")
+    const id = accountId(site, email)
+    const previous = found.accounts.get(id)?.entries ?? []
+    const pluginEntries = previous.filter((entry) => !entry.archived)
+    const archive = previous.find((entry) => entry.archived)
+    const slot = pickSlot(site, selected ? undefined : slotId, meta(auth, "sub2apiSlot") || pluginEntries[0]?.provider)
+    if (mode === "plugin" && !slot) throw new Error("请先在站点设置保存此站点，再添加为插件供应商")
+    const target = mode === "plugin" ? pluginEntries.find((entry) => entry.provider === slot.id) : archive
+    const targetKey = target?.key || (mode === "plugin" ? `${slot.id}#${id}` : ARCHIVE + id)
+    const savedMode = meta(auth, "sub2apiMode")
+    const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
+      existingNativeModes(dir, site, email.toLowerCase()).some((kind) => kind !== mode)
+    let expectedSource = source?.auth
+    // Preview may renew a rotating Sub2API token. Save the renewal only for the
+    // current login, even if the user cancels the provider changes.
+    const result = await readKeys(auth, {
+      signal,
+      /** Rotate only the session that was used to prepare this preview. */
+      async save(updated) {
+        if (!source || !credentialsChanged(auth, updated)) return
+        const latest = state().auths[source.key]
+        if (latest && !credentialsChanged(auth, latest)) {
+          const next = credentialUpdate(latest, updated)
+          await put(source.key, next)
+          expectedSource = next
+        }
+      },
+    })
+    found = state()
+    const now = found.accounts.get(id)?.entries ?? []
+    if (now.length !== previous.length || previous.some((entry) => {
+      const expected = entry.key === source?.key ? expectedSource : entry.auth
+      return JSON.stringify(found.auths[entry.key]) !== JSON.stringify(expected)
+    })) {
+      throw new Error("账号已在其他窗口修改，请重新预览")
+    }
+    if (result.keys.length === 0 && (switching || !source || mode === "plugin")) {
+      throw new Error("站点没有可用 Key，无法创建目标供应商")
+    }
+    let siteName = cleanSiteName(meta(result.auth, "siteName"))
+    let icon = validateIconValue(slot?.icon) || validateIconValue(meta(result.auth, "siteIcon"))
+    if (siteMeta && slot?.autoIcon !== false && (!siteName || !icon)) {
+      const appearance = await siteMeta(site, { signal, enabled: true })
+      siteName ||= cleanSiteName(appearance.siteName)
+      icon ||= validateIconValue(appearance.icon)
+    }
+    const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
+    const metadata = { ...result.auth.metadata, site, loginEmail: email, sub2apiMode: mode,
+      ...(slot ? { sub2apiSlot: slot.id } : {}),
+      ...(siteName ? { siteName } : {}),
+      ...(icon ? { siteIcon: compactPersistedIcon(icon) } : {}) }
+    const next = { ...result.auth, metadata }
+    if (mode === "plugin") {
+      Object.assign(next, makePluginAuth(next, result.keys, result.selected, email))
+    } else {
+      // Keep the panel session available for future sync without publishing a provider login.
+      next.key = ""
+      for (const field of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes"]) delete metadata[field]
+    }
+
+    // Moving from a shared slot removes only this login. The card is deleted
+    // after its last login migrates, so it never takes another site's routes.
+    const old = now.filter((entry) => entry.key !== targetKey)
+    const cards = [...new Set(old.filter((entry) => !entry.archived).map((entry) => entry.provider))].map((provider) => {
+      const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
+      return { id: provider, name: slotById.get(provider)?.name || provider,
+        action: remains ? "updated" : "deleted", accountOnly: remains, role: "source", account: email }
+    })
+    if (mode === "plugin") {
+      const shares = Object.keys(found.auths).some((key) => key.split("#")[0] === slot.id)
+      cards.push({ id: slot.id, name: slot.name, action: shares ? "updated" : "created",
+        accountOnly: shares, role: "destination", account: email })
+    }
+
+    const plan = planNativeProviders({
+      configDir: dir, site, identity: email.toLowerCase(), name, icon,
+      keys: result.keys.map((key) => ({ ...key, protocol: nativeProtocol(result.auth, key) })),
+      mode, prune: prune === true, exclusive: true, pluginCards: cards,
+    })
+    const touched = [...new Set([targetKey, ...old.map((entry) => entry.key)])]
+    return {
+      plan, changes: plan.changes, references: referencesFor(dir, plan),
+      account: id, label: formatAccountLabel(email, site, siteName), saveSession: !source,
+      touched, snapshot: found.auths, next, targetKey, old,
+    }
+  }
+
+  /** Apply one preview, restoring the old mode if one of the persistence steps fails. */
+  async function applyChange(entry) {
+    verifyNativePlan(dir, entry.plan)
+    if (JSON.stringify(referencesFor(dir, entry.plan)) !== JSON.stringify(entry.references)) {
+      throw new Error("引用旧供应商的模型配置已变更，请重新预览")
+    }
+    const { auths } = state()
+    const slotsAffected = new Set(entry.touched.map((key) => key.split("#")[0]))
+    /** Compare slot membership so a newly added shared login stays protected. */
+    const related = (all) => Object.keys(all).filter((key) => slotsAffected.has(key.split("#")[0])).sort()
+    if (JSON.stringify(related(auths)) !== JSON.stringify(related(entry.snapshot)) ||
+        entry.touched.some((key) => JSON.stringify(auths[key]) !== JSON.stringify(entry.snapshot[key]))) {
+      throw new Error("账号已在其他窗口修改，请重新预览")
+    }
+    const undo = []
+    try {
+      await put(entry.targetKey, entry.next)
+      undo.push(() => put(entry.targetKey, auths[entry.targetKey]))
+      const written = applyNativeProviders(dir, entry.plan)
+      undo.push(() => restoreNativeProviders(entry.plan, written))
+      for (const { key, auth } of entry.old) {
+        await put(key, null)
+        undo.push(() => put(key, auth))
+      }
+    } catch (error) {
+      let restorationFailed = false
+      for (const revert of undo.reverse()) {
+        try { await revert() } catch { restorationFailed = true }
+      }
+      if (restorationFailed) throw new Error("切换失败，部分配置无法恢复，请重新打开设置检查账号和供应商")
+      throw error
+    }
+  }
+
+  /** Serialize confirmations so two previews cannot overwrite each other inside the host. */
+  function apply(entry) {
+    const task = applyQueue.then(() => applyChange(entry))
+    applyQueue = task.catch(() => {})
+    return task
+  }
+
+  return { list, prepare, apply }
+}

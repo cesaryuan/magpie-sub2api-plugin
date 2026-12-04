@@ -61,6 +61,143 @@ body {
   flex-shrink: 0;
 }
 
+.native-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--magpie-line, #e5e7eb);
+}
+
+.native-entry h2, .native-entry p {
+  margin: 0;
+}
+
+.native-entry h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.native-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr);
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.native-form select {
+  width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--magpie-line, #d1d5db);
+  border-radius: 6px;
+  background: var(--magpie-card, #f9fafb);
+  color: inherit;
+  font: inherit;
+  padding: 4px 8px;
+}
+
+.native-prune {
+  display: flex;
+  margin: 12px 0 16px;
+}
+
+.native-credentials {
+  padding: 2px 12px 12px;
+  margin: 12px 0;
+  border: 1px solid var(--magpie-line, #e5e7eb);
+  border-radius: 8px;
+}
+
+.native-credentials > .field {
+  margin-top: 12px;
+}
+
+.native-credentials [hidden],
+.native-credentials[hidden],
+.native-prune[hidden] {
+  display: none;
+}
+
+.native-affected {
+  border-top: 1px solid var(--magpie-line, #e5e7eb);
+  padding: 9px 0;
+}
+
+.native-affected h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.native-affected ul {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+#confirmation {
+  width: min(500px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  color: var(--magpie-fg, #18181b);
+  background: var(--magpie-card, #fff);
+  border: 1px solid var(--magpie-line, #d1d5db);
+  border-radius: 10px;
+  padding: 16px;
+}
+
+#confirmation::backdrop {
+  background: rgba(0, 0, 0, 0.36);
+}
+
+#confirmation h2 {
+  font-size: 16px;
+  margin: 0;
+}
+
+.native-changes section {
+  border-top: 1px solid var(--magpie-line, #e5e7eb);
+  padding: 9px 0;
+}
+
+.native-changes h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.native-delete {
+  color: var(--magpie-red, var(--s2a-err));
+}
+
+.native-changes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.native-changes li {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+
+.native-changes small {
+  color: var(--magpie-muted, #6b7280);
+}
+
+.native-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+@media (max-width: 480px) {
+  .native-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .btn {
   display: inline-flex;
   align-items: center;

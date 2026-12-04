@@ -1,0 +1,146 @@
+import { createServer } from "node:http"
+import { randomUUID, timingSafeEqual } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { ApiError } from "./internal.mjs"
+
+const PLAN_TTL = 120_000
+const ASSETS = new Map([
+  ["/", ["ui/native-settings.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["ui/native-settings.html", "text/html; charset=utf-8"]],
+  ["/native-settings.js", ["ui/native-settings.js", "text/javascript; charset=utf-8"]],
+  ["/style.css", ["ui/style.css", "text/css; charset=utf-8"]],
+])
+
+/** Compare the per-installation capability without leaking it or accepting partial matches. */
+function authorized(request, key) {
+  const actual = Buffer.from(request.headers.authorization ?? "")
+  const expected = Buffer.from(`Bearer ${key}`)
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+/** Read a bounded JSON payload, including browser-token JSON pasted into the form. */
+async function readInput(request) {
+  let bytes = 0
+  const chunks = []
+  for await (const chunk of request) {
+    bytes += chunk.length
+    if (bytes > 64 * 1024) throw new Error("请求内容过长")
+    chunks.push(chunk)
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"))
+  } catch {
+    throw new Error("请求格式无效")
+  }
+}
+
+/** Serve the sync settings and the authenticated preview/apply endpoints. */
+export function createNativeSettings({ key, expires, list, prepare, apply, applied }) {
+  const plans = new Map()
+  return createServer(async (request, response) => {
+    const origin = request.headers.origin
+    const host = request.headers.host
+    // Magpie's web proxy rewrites Host to this exact loopback address.
+    if (host !== `127.0.0.1:${request.socket.localPort}` || (origin && origin !== "null")) {
+      response.writeHead(403).end()
+      return
+    }
+    const route = request.url.split("?")[0]
+    response.setHeader("Cache-Control", "no-store")
+    response.setHeader("Referrer-Policy", "no-referrer")
+    response.setHeader("X-Content-Type-Options", "nosniff")
+    const loopback = `http://127.0.0.1:${request.socket.localPort}`
+    response.setHeader("Content-Security-Policy", `sandbox allow-scripts; default-src 'none'; script-src 'self' ${loopback}; style-src 'self' ${loopback} 'unsafe-inline'; connect-src 'self' ${loopback}; base-uri 'none'; form-action 'none'`)
+    const asset = ASSETS.get(route)
+    if (request.method === "GET" && asset) {
+      try {
+        const body = readFileSync(new URL(asset[0], import.meta.url))
+        response.setHeader("Content-Type", asset[1])
+        // A sandboxed frame has an opaque origin, even for its own service assets.
+        response.setHeader("Access-Control-Allow-Origin", "null")
+        response.end(body)
+      } catch {
+        response.writeHead(404).end()
+      }
+      return
+    }
+
+    /** Send a JSON response without serializing the internal plan or its credentials. */
+    function json(status, value) {
+      response.writeHead(status, { "Content-Type": "application/json; charset=utf-8" })
+      response.end(JSON.stringify(value))
+    }
+
+    if (!["/api/accounts", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
+    response.setHeader("Access-Control-Allow-Origin", "null")
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, {
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "authorization, content-type",
+      }).end()
+      return
+    }
+    if (Date.now() >= expires || !authorized(request, key)) {
+      return json(403, { error: "同步页面授权已过期或变更，请返回设置页重新打开" })
+    }
+
+    try {
+      if (route === "/api/accounts" && request.method === "GET") return json(200, list())
+      if (request.method !== "POST") return json(405, { error: "请求方式不受支持" })
+      const input = await readInput(request)
+      const now = Date.now()
+      for (const [id, entry] of plans) if (entry.expires <= now) plans.delete(id)
+      if (route === "/api/preview") {
+        if (typeof input?.account !== "string" || !["plugin", "site", "group"].includes(input.mode)) {
+          throw new Error("请选择账号和供应商模式")
+        }
+        const plan = await prepare(input)
+        const id = randomUUID()
+        // Limit retained snapshots containing native API keys if previews are abandoned.
+        if (plans.size >= 16) plans.delete(plans.keys().next().value)
+        const expiry = setTimeout(() => plans.delete(id), PLAN_TTL)
+        expiry.unref()
+        plans.set(id, { plan, expires: Date.now() + PLAN_TTL })
+        return json(200, {
+          id, changes: plan.changes, references: plan.references, account: plan.account,
+          label: plan.label, saveSession: plan.saveSession,
+        })
+      }
+      if (route === "/api/apply") {
+        const entry = plans.get(input?.id)
+        if (!entry) return json(409, { error: "预览已过期，请重新预览" })
+        plans.delete(input.id)
+        await apply(entry.plan)
+        applied?.(entry.plan.changes)
+        return json(200, { changes: entry.plan.changes })
+      }
+      return json(405, { error: "请求方式不受支持" })
+    } catch (error) {
+      const message = error.code && !(error instanceof ApiError)
+        ? "无法读取或写入供应商配置，请检查 Magpie 配置目录的权限"
+        : error.message
+      return json(400, { error: message })
+    }
+  })
+}
+
+/** Listen only on loopback, retrying briefly while a previous Magpie host exits. */
+export async function startNativeSettings(context, port, log) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const server = createNativeSettings(context)
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject)
+        server.listen(port, "127.0.0.1", resolve)
+      })
+      server.unref()
+      return
+    } catch (error) {
+      if (error.code !== "EADDRINUSE" || attempt === 7) {
+        log(`原生供应商设置页服务无法监听端口 ${port} (${error.code ?? "listen"})`, "error")
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
+}

@@ -8,7 +8,12 @@
     zh: {
       title: "Sub2API 站点设置",
       subtitle: "将多个 Sub2API 中转站配置为独立供应商，各自拥有名称、图标、模型列表与路由。",
-      nativeSyncHint: "要创建 Magpie 原生自定义供应商，请在「用量」页面打开已登录的 Sub2API 账号卡片，选择按站点或按分组同步。",
+      nativeSyncTitle: "账号与供应商",
+      nativeSyncHint: "登录账号，添加插件供应商或原生供应商，也可切换现有模式。",
+      nativeSyncPanelHint: "在侧栏打开「Sub2API 站点」即可管理账号和供应商。",
+      nativeSyncDirty: "请先保存站点修改。",
+      nativeSyncOpen: "管理供应商",
+      nativeSyncFailed: "无法打开供应商设置",
       add: "+ 添加站点",
       save: "保存配置",
       saving: "正在保存…",
@@ -52,7 +57,12 @@
     en: {
       title: "Sub2API Sites",
       subtitle: "Register multiple Sub2API relay sites as separate providers with their own names, icons, models, and routing.",
-      nativeSyncHint: "To create a native Magpie provider, open a signed-in Sub2API account card in Usage and sync by site or group.",
+      nativeSyncTitle: "Accounts and providers",
+      nativeSyncHint: "Sign in to add a plugin or native provider, or change how an account is used.",
+      nativeSyncPanelHint: "Open Sub2API Sites from the sidebar to manage accounts and providers.",
+      nativeSyncDirty: "Save your site edits first.",
+      nativeSyncOpen: "Manage providers",
+      nativeSyncFailed: "Could not open provider settings",
       add: "+ Add site",
       save: "Save changes",
       saving: "Saving…",
@@ -272,7 +282,9 @@
   const el = {
     title: document.getElementById("page-title"),
     subtitle: document.getElementById("page-subtitle"),
+    nativeSyncTitle: document.getElementById("native-sync-title"),
     nativeSyncHint: document.getElementById("native-sync-hint"),
+    btnNativeSync: document.getElementById("btn-native-sync"),
     btnAdd: document.getElementById("btn-add"),
     btnSave: document.getElementById("btn-save"),
     btnJson: document.getElementById("btn-json"),
@@ -286,6 +298,8 @@
   };
 
   const t = () => (lang.startsWith("zh") ? I18N.zh : I18N.en);
+  const NATIVE_SYNC_PORT = 38974;
+  let options = {}, nativeBusy = false, nativeAvailable = false;
 
   function setNotice(kind, message) {
     el.notice.className = "notice" + (message ? ` show ${kind}` : "");
@@ -301,7 +315,11 @@
     document.title = dict.title;
     el.title.textContent = dict.title;
     el.subtitle.textContent = dict.subtitle;
-    el.nativeSyncHint.textContent = dict.nativeSyncHint;
+    el.nativeSyncTitle.textContent = dict.nativeSyncTitle;
+    el.nativeSyncHint.textContent = !nativeAvailable ? dict.nativeSyncPanelHint : isDirty() ? dict.nativeSyncDirty : dict.nativeSyncHint;
+    el.btnNativeSync.textContent = dict.nativeSyncOpen;
+    el.btnNativeSync.disabled = !nativeAvailable || nativeBusy || saving || isDirty();
+    for (const btn of el.list.querySelectorAll("[data-connect-site]")) btn.disabled = el.btnNativeSync.disabled;
     el.btnAdd.textContent = dict.add;
     el.btnAdd.disabled = saving || rows.length >= MAX_SITES;
     el.btnSave.textContent = saving ? dict.saving : dict.save;
@@ -391,6 +409,12 @@
 
       const tools = document.createElement("div");
       tools.className = "row-tools";
+      const btnConnect = document.createElement("button");
+      btnConnect.type = "button";
+      btnConnect.className = "btn btn-ghost";
+      btnConnect.dataset.connectSite = providerId;
+      btnConnect.textContent = dict.nativeSyncOpen;
+      btnConnect.addEventListener("click", () => openNativeSettings(providerId));
       const btnUp = document.createElement("button");
       btnUp.type = "button";
       btnUp.className = "btn btn-ghost btn-icon";
@@ -414,7 +438,7 @@
       btnDel.disabled = saving;
       btnDel.addEventListener("click", () => removeRow(index));
 
-      tools.append(btnUp, btnDown, btnDel);
+      tools.append(btnConnect, btnUp, btnDown, btnDel);
       head.append(meta, tools);
 
       const mainGrid = document.createElement("div");
@@ -585,12 +609,15 @@
       render();
       return;
     }
-    const payload = rowsToOptions(rows);
+    // Replace the site configuration while retaining the settings service session and port.
+    const { name, site, id, icon, autoIcon, sites, ...retained } = options;
+    const payload = { ...retained, ...rowsToOptions(rows) };
     saving = true;
     setNotice("info", dict.saving);
     render();
     try {
       const saved = await window.magpie.options.set(payload);
+      options = saved;
       rows = optionsToRows(saved);
       baseline = JSON.stringify(rowsToOptions(rows));
       lastErrors = [];
@@ -613,6 +640,44 @@
     }
   }
 
+  /** Navigate this Magpie iframe to its page service, which can make authenticated requests. */
+  async function openNativeSettings(slot = "") {
+    const readyToOpen = location.hash === "#open-native-sync";
+    const selected = slot || (readyToOpen ? new URL(location.href).searchParams.get("_site") ?? "" : "");
+    nativeBusy = true;
+    updateChrome();
+    try {
+      let session = options.nativeSyncSession;
+      if (!session || session.expires < Date.now() + 180_000 || !/^[a-f0-9]{64}$/.test(session.key)) {
+        const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        session = { key, expires: Date.now() + 15 * 60_000 };
+        options = await window.magpie.options.set({ ...options, nativeSyncSession: session });
+        // Saving options restarts Magpie's host. Fetch the settings document again so
+        // Magpie warms the new host before the iframe moves to the service.
+        const next = new URL(location.href);
+        next.searchParams.set("_sync", String(Date.now()));
+        if (selected) next.searchParams.set("_site", selected);
+        next.hash = "open-native-sync";
+        location.replace(next.href);
+        return;
+      }
+      const configured = Number(options.nativeSyncPort);
+      const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT;
+      const url = new URL(window.magpie.service || `http://127.0.0.1:${port}/`);
+      const back = new URL(location.href);
+      back.searchParams.delete("_sync");
+      back.searchParams.delete("_site");
+      if (readyToOpen) back.hash = "";
+      url.hash = new URLSearchParams({ key: session.key, back: back.href, slot: selected }).toString();
+      location.replace(url.href);
+    } catch (err) {
+      setNotice("err", `${t().nativeSyncFailed} · ${err.message}`);
+    } finally {
+      nativeBusy = false;
+      updateChrome();
+    }
+  }
+
   async function refreshActiveProviders() {
     try {
       const list = await window.magpie.read("providers:list");
@@ -627,6 +692,7 @@
   }
 
   el.btnAdd.addEventListener("click", addRow);
+  el.btnNativeSync.addEventListener("click", () => openNativeSettings());
   el.btnSave.addEventListener("click", saveOptions);
   el.btnJson.addEventListener("click", () => {
     showJson = !showJson;
@@ -666,9 +732,12 @@
         window.magpie.options.get(),
         refreshActiveProviders(),
       ]);
+      options = opts;
+      nativeAvailable = Boolean(window.magpie.service) || location.protocol === "wails:" || location.hostname === "wails.localhost";
       rows = optionsToRows(opts);
       baseline = JSON.stringify(rowsToOptions(rows));
       render();
+      if (nativeAvailable && location.hash === "#open-native-sync") await openNativeSettings();
     } catch (err) {
       setNotice("err", t().loadFailed + String(err?.message || err));
       render();
