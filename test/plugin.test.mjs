@@ -249,7 +249,7 @@ test('provider.models rejects wrong envelopes and fetch failures instead of adve
     const q = mockFetch(response);
     try {
       await assert.rejects(value.provider.models({ models: { stale: {} } }, { auth }), (error) => {
-        assert.equal(error.message, 'Sub2API 模型列表读取失败');
+        assert.match(error.message, /^Sub2API 模型列表读取失败/);
         assert.ok(!error.message.includes(MODEL_KEY));
         return true;
       });

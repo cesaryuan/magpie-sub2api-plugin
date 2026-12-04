@@ -85,6 +85,7 @@ function querySuffix(query) {
 const HTTP_REASONS = { 400: 'bad_request', 401: 'unauthorized', 403: 'forbidden', 404: 'unsupported', 405: 'unsupported', 409: 'conflict', 429: 'rate_limit' };
 const httpReason = (status) => HTTP_REASONS[status] ?? (status >= 500 ? 'server_error' : undefined);
 function httpMessage(status, reason) {
+  if (reason === 'insufficient_balance') return 'Account balance is insufficient.';
   if (status === 401 || reason === 'credentials') return 'Authentication was rejected.';
   if (status === 403 || reason === 'forbidden') return 'Access was denied.';
   if (status === 404 || status === 405 || reason === 'unsupported') return 'The requested endpoint is not supported.';
@@ -115,12 +116,21 @@ function classifyServerText(value) {
   if (text.includes('TURNSTILE') || text.includes('CAPTCHA')) return 'captcha';
   if (text.includes('2FA') || text.includes('TOTP') || text.includes('TWO_FACTOR')) return 'two_factor';
   if (text.includes('LOGIN_AGREEMENT') || text.includes('AGREEMENT_REQUIRED') || text.includes('ACCEPT_AGREEMENT')) return 'agreement';
+  if ((text.includes('INSUFFICIENT') && (text.includes('BALANCE') || text.includes('QUOTA') || text.includes('CREDIT') || text.includes('FUND'))) ||
+      text.includes('OUT_OF_CREDIT') || text.includes('BALANCE_INSUFFICIENT') || text.includes('QUOTA_EXHAUSTED') || text.includes('NO_BALANCE')) {
+    return 'insufficient_balance';
+  }
   return undefined;
 }
 function serverReason(body) {
   if (!isObject(body)) return undefined;
   const data = isObject(body.data) ? body.data : {};
-  for (const candidate of [body.reason, body.error, body.message, body.msg, body.code, data.reason, data.error, data.message, data.msg, data.code]) {
+  const errObj = isObject(body.error) ? body.error : {};
+  for (const candidate of [
+    body.reason, body.error, body.message, body.msg, body.code,
+    errObj.reason, errObj.code, errObj.type, errObj.message,
+    data.reason, data.error, data.message, data.msg, data.code,
+  ]) {
     const reason = classifyServerText(candidate);
     if (reason) return reason;
   }

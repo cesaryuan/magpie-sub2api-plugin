@@ -631,6 +631,35 @@ async function runModelRequest({ input, init, site, auth }) {
   }
 }
 
+function describeModelListErrors(errors) {
+  const list = Array.isArray(errors) ? errors.filter((error) => error instanceof ApiError) : []
+  if (!list.length) return ""
+  const statuses = [...new Set(list.map((error) => error.status).filter((status) => Number.isInteger(status) && status >= 400))]
+    .sort((a, b) => a - b)
+  const statusTag = statuses.length ? `（HTTP ${statuses.join(" / ")}）` : ""
+  if (list.some((error) => error.reason === "insufficient_balance")) return `账户余额不足${statusTag}`
+  if (list.some((error) => error.status === 401 || error.reason === "credentials" || error.reason === "unauthorized")) {
+    return `API Key 无效或已过期${statusTag || "（HTTP 401）"}`
+  }
+  const has403 = list.some((error) => error.status === 403 || error.reason === "forbidden")
+  const has429 = list.some((error) => error.status === 429 || error.reason === "rate_limit")
+  if (has403 && has429) return `访问被拒绝或请求受限${statusTag}`
+  if (has403) return `访问被拒绝${statusTag || "（HTTP 403）"}`
+  if (has429) return `请求受限或触发限流${statusTag || "（HTTP 429）"}`
+  if (list.some((error) => error.status === 404 || error.status === 405 || error.reason === "unsupported")) {
+    return `站点不支持 /v1/models${statusTag}`
+  }
+  if (list.some((error) => error.code === "timeout")) return "请求超时"
+  if (list.some((error) => error.code === "network")) return "网络连接失败"
+  if (list.some((error) => error.code === "redirect")) return "站点发生意外重定向"
+  if (list.some((error) => (Number.isInteger(error.status) && error.status >= 500) || error.reason === "server_error")) {
+    return `服务端错误${statusTag}`
+  }
+  if (list.some((error) => error.code === "invalid_response")) return "返回格式无效"
+  if (statusTag) return `服务端拒绝请求${statusTag}`
+  return ""
+}
+
 async function discoverModelSources(site, keys, protocol, opts = {}) {
   const usable = keys.filter((key) => key.usable).slice(0, MAX_SAVED_KEYS)
   const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(15_000) : undefined
@@ -655,6 +684,7 @@ async function discoverModelSources(site, keys, protocol, opts = {}) {
         })
       } catch (error) {
         if (opts.signal?.aborted) throw error
+        if (Array.isArray(opts.errors)) opts.errors.push(error)
       }
     }
   }
@@ -1140,8 +1170,9 @@ export default async function Sub2APIPlugin(input, options) {
         } else if (!keys.length) {
           throw new Error("Sub2API 模型 Key 缺失，请重新登录")
         }
+        const modelErrors = []
         try {
-          const sources = await discoverModelSources(site, keys, protocol, { signal })
+          const sources = await discoverModelSources(site, keys, protocol, { signal, errors: modelErrors })
           if (!sources.length) throw new Error("no model source")
           const catalog = catalogFromSources(sources, { apiUrl: apiBase(site) })
           if (!catalog.models) throw new Error("no models")
@@ -1156,7 +1187,8 @@ export default async function Sub2APIPlugin(input, options) {
           }
           return catalog.models
         } catch {
-          throw new Error("Sub2API 模型列表读取失败")
+          const detail = describeModelListErrors(modelErrors)
+          throw new Error(detail ? `Sub2API 模型列表读取失败：${detail}` : "Sub2API 模型列表读取失败")
         }
       },
     },
@@ -1169,6 +1201,7 @@ export const _internal = {
   requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
+  describeModelListErrors,
   clearSiteMetaCache: () => siteMetaCache.clear(),
   safeMessage, MODEL_DEFAULTS,
 }
