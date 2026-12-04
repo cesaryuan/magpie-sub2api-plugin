@@ -11,6 +11,7 @@
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
 - 自动识别图像模型（如 `gpt-image-*`、`dall-e-*`、`flux*`、`seedream*`、`imagen*` 以及声明仅输出图像的模型），在 Magpie 中单列为「图像模型」，并支持 `/v1/images/generations` 与 `/v1/images/edits`（含 `multipart/form-data`）。
+- 在 Magpie 中登录或刷新模型时自动获取站点图标与网站名称（优先读取站点 `/api/v1/settings/public` 的 `site_logo` / `site_name`，再回退解析首页 `<link rel="icon">`、`<title>` 与 `/favicon.ico`），在供应商卡片展示图标并在账号信息中显示网站名，便于区分多个中转站。
 - 查询站点账户余额。
 - 签到前先读取状态；只在签到功能启用且今天未签到时领取。
 
@@ -98,7 +99,9 @@ Magpie 将插件登录数据保存到本机 `plugin-auth.json`（文件权限由
 
 `metadata.apiKeys` 保存每把可用 Key 的原始 Key 值及安全的路由信息（编号、平台、分组编号、分组名称、额度），用于模型发现和按分组选择 Key；Key 名称只用于本次选择标签，Key 明文不会写入选择列表、错误消息或日志。`metadata.modelRoutes` 保存最近一次模型发现得到的 API ID → 原始模型/Key 的映射；它不包含凭据。`auth.key` 仍保存当前活动 Key，兼容旧账户和旧版 Magpie。
 
-账号显示为 `邮箱 · 站点地址`，避免不同站点使用相同邮箱时被 Magpie 合并。真实登录邮箱另存为 `metadata.loginEmail`，刷新和重新登录仍使用它。
+账号默认显示为 `邮箱 · 网站名 · 站点地址`（未获取到自定义网站名时显示 `邮箱 · 站点地址`），既能快速区分不同中转站，也避免不同站点使用相同邮箱时被 Magpie 合并；在 Magpie 账号列表里也可以手动修改单个账号的显示别名。真实登录邮箱另存为 `metadata.loginEmail`，刷新和重新登录仍使用它。
+
+在 Magpie 中首次登录或刷新模型时，插件会自动获取站点图标与网站名称（依次检查 `/api/v1/settings/public`、首页 `<link rel="icon">` / `<title>` 与 `/favicon.ico`），通过 `auth.icon` 交由 Magpie 缓存展示；如需关闭自动抓取，可在插件选项中设置 `{"autoIcon": false}`。
 
 首次登录（`use`）时插件会从 `/api/v1/keys` 读取账号拥有的 Key，优先选剩余额度最多的有效 Key，无限额 Key 排在有额度的 Key 之前；没有可用 Key 时请先创建并启用 API Key。自动同步只读取站点 Key，不会创建或删除站点上的 Key。
 

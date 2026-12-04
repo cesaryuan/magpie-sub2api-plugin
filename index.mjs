@@ -5,10 +5,14 @@ import {
   request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
 import { MODEL_DEFAULTS, catalogFromSources, isImageOnlyModel } from "./models.mjs"
+import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
 
 const LABEL = "Sub2API"
 const LEGACY_MARKER = "@sub2api:"
 const NAMESPACE_TOKEN = /^([gk])([A-Za-z0-9._~%-]{1,200})(?::k([A-Za-z0-9._~%-]{1,200}))?$/
+const SITE_META_CACHE_TTL = 30 * 60 * 1000
+const SITE_META_CACHE_LIMIT = 64
+const siteMetaCache = new Map()
 const OPERATION_OPTIONS = [
   { label: "使用现有 Key（默认）", value: "use" },
   { label: "新增 API Key", value: "add" },
@@ -667,19 +671,99 @@ async function buildModelRoutes(site, keys, protocol, opts = {}) {
   }
 }
 
-function successResult(auth, keys, selected, { protocol, routes } = {}) {
+function autoSiteMetaEnabled(input, options) {
+  if (isObject(options) && typeof options.autoIcon === "boolean") return options.autoIcon
+  return Boolean(input?.magpie)
+}
+
+function formatAccountLabel(rawEmail, site, siteName) {
+  const name = cleanSiteName(siteName)
+  if (name) return `${rawEmail} · ${name} · ${site}`
+  return `${rawEmail} · ${site}`
+}
+
+function extractRawEmail(auth, site) {
+  const loginEmail = meta(auth, "loginEmail")
+  if (nonEmpty(loginEmail)) return loginEmail
+  const email = meta(auth, "email")
+  if (!nonEmpty(email)) return ""
+  const suffix = ` · ${site}`
+  if (email.endsWith(suffix)) {
+    const head = email.slice(0, -suffix.length)
+    const split = head.indexOf(" · ")
+    return split > 0 ? head.slice(0, split) : head
+  }
+  return email
+}
+
+async function ensureSiteMeta(site, { signal, enabled = false } = {}) {
+  if (!enabled || !nonEmpty(site)) return { icon: "", siteName: "" }
+  let canonical
+  try { canonical = normalizeSite(site) } catch { return { icon: "", siteName: "" } }
+  const now = Date.now()
+  const cached = siteMetaCache.get(canonical)
+  if (cached && now - cached.at < SITE_META_CACHE_TTL) {
+    return { icon: cached.icon, siteName: cached.siteName }
+  }
+  const found = await discoverSiteIcon(canonical, { signal })
+  siteMetaCache.delete(canonical)
+  siteMetaCache.set(canonical, { icon: found.icon, siteName: found.siteName, at: now })
+  while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+  return found
+}
+
+function mergeSiteMeta(auth, site, { icon = "", siteName = "" } = {}) {
+  const persistedIcon = compactPersistedIcon(icon)
+  const cleanName = cleanSiteName(siteName)
+  if (!persistedIcon && !cleanName) return { auth, changed: false }
+  const source = isObject(auth) ? auth : {}
+  const next = { ...source }
+  const nested = isObject(source.metadata)
+  const target = nested ? { ...source.metadata } : next
+  if (nested) next.metadata = target
+  let changed = false
+  if (persistedIcon && target.siteIcon !== persistedIcon) {
+    target.siteIcon = persistedIcon
+    changed = true
+  }
+  if (cleanName && target.siteName !== cleanName) {
+    target.siteName = cleanName
+    changed = true
+  }
+  if (cleanName) {
+    const rawEmail = extractRawEmail(source, site)
+    if (rawEmail) {
+      if (!nonEmpty(target.loginEmail)) {
+        target.loginEmail = rawEmail
+        changed = true
+      }
+      const nextEmail = formatAccountLabel(rawEmail, site, cleanName)
+      if (target.email !== nextEmail) {
+        target.email = nextEmail
+        changed = true
+      }
+    }
+  }
+  return { auth: changed ? next : auth, changed }
+}
+
+function successResult(auth, keys, selected, { protocol, routes, siteIcon, siteName } = {}) {
   const usable = keys.filter((key) => key.usable)
   const rawEmail = auth?.metadata?.email ?? auth?.email
   const identitySite = auth?.metadata?.site ?? auth?.site
+  const persistedIcon = compactPersistedIcon(siteIcon)
+  const cleanName = cleanSiteName(siteName)
   const metadata = {
     ...(isObject(auth?.metadata) ? auth.metadata : {}),
-    email: `${rawEmail} · ${identitySite}`,
+    email: formatAccountLabel(rawEmail, identitySite, cleanName),
     loginEmail: rawEmail,
     protocol,
     apiKeyId: selected.id,
     ...(selected.platform ? { apiPlatform: selected.platform } : {}),
     apiKeys: savedKeyRecords(usable, selected.id),
     ...(isObject(routes) && Object.keys(routes).length ? { modelRoutes: routes } : {}),
+    ...(persistedIcon ? { siteIcon: persistedIcon } : {}),
+    ...(cleanName ? { siteName: cleanName } : {}),
   }
   if (!selected.platform) delete metadata.apiPlatform
   auth.key = selected.key
@@ -821,8 +905,22 @@ const PROMPTS = [
 ]
 const PROMPT_BY_KEY = Object.fromEntries(PROMPTS.map((prompt) => [prompt.key, prompt]))
 
-export default async function Sub2APIPlugin(input) {
+export default async function Sub2APIPlugin(input, options) {
   const syncFlights = new Map()
+  const siteMetaAuto = autoSiteMetaEnabled(input, options)
+  let discoveredIcon = ""
+
+  const attachSiteMeta = async (site, result, { signal } = {}) => {
+    if (!result || result.type !== "success" || !siteMetaAuto) return result
+    const found = await ensureSiteMeta(site, { signal, enabled: true })
+    if (found.icon) discoveredIcon = found.icon
+    const merged = mergeSiteMeta(result, site, found)
+    if (merged.changed && isObject(merged.auth?.metadata)) {
+      result.metadata = merged.auth.metadata
+    }
+    return result
+  }
+
   return {
     config(config) {
       config.provider ??= {}
@@ -836,6 +934,9 @@ export default async function Sub2APIPlugin(input) {
 
     auth: {
       provider: ID,
+      get icon() {
+        return discoveredIcon || undefined
+      },
       methods: [
         {
           type: "api",
@@ -910,10 +1011,12 @@ export default async function Sub2APIPlugin(input) {
                 return { type: "failed", error: "API key deletion was not confirmed." }
               }
               const auth = await login(site, inputs?.email, inputs?.password, { signal })
-              if (operation === "use") return await authorizeUse(site, auth, protocol, { signal })
-              if (operation === "add") return await authorizeAdd(site, auth, inputs, protocol, { signal })
-              if (operation === "delete") return await authorizeDelete(site, auth, inputs, protocol, { signal })
-              return { type: "failed", error: "Unsupported API key operation." }
+              let result
+              if (operation === "use") result = await authorizeUse(site, auth, protocol, { signal })
+              else if (operation === "add") result = await authorizeAdd(site, auth, inputs, protocol, { signal })
+              else if (operation === "delete") result = await authorizeDelete(site, auth, inputs, protocol, { signal })
+              else return { type: "failed", error: "Unsupported API key operation." }
+              return await attachSiteMeta(site, result, { signal })
             } catch (error) {
               return { type: "failed", error: safeMessage(error) }
             }
@@ -965,6 +1068,8 @@ export default async function Sub2APIPlugin(input) {
         if (!auth) return {}
         const site = meta(auth, "site"), protocol = protocolChoice(meta(auth, "protocol"))
         if (!site) throw new Error("Sub2API 站点缺失，请重新登录")
+        const savedIcon = validateIconValue(meta(auth, "siteIcon"))
+        if (savedIcon) discoveredIcon = savedIcon
         let keys = savedApiKeys(auth), effectiveAuth = auth
         if (hasPanelAuth(auth)) {
           const save = async (updated) => {
@@ -986,6 +1091,14 @@ export default async function Sub2APIPlugin(input) {
           const catalog = catalogFromSources(sources, { apiUrl: apiBase(site) })
           if (!catalog.models) throw new Error("no models")
           rememberRoutes(effectiveAuth, catalog.routes)
+          if (siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
+            const found = await ensureSiteMeta(site, { signal, enabled: true })
+            if (found.icon) discoveredIcon = found.icon
+            const merged = mergeSiteMeta(effectiveAuth, site, found)
+            if (merged.changed) {
+              try { await input?.client?.auth?.set?.({ path: { id: ID }, body: merged.auth }) } catch {}
+            }
+          }
           return catalog.models
         } catch {
           throw new Error("Sub2API 模型列表读取失败")
@@ -1000,5 +1113,7 @@ export const _internal = {
   modelRequest, runModelRequest, selectRouteForRequest, parseNamespacedApiId,
   requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
+  formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
+  clearSiteMetaCache: () => siteMetaCache.clear(),
   safeMessage, MODEL_DEFAULTS,
 }
