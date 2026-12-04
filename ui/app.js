@@ -1082,6 +1082,16 @@
     return `${check.normalized}/keys`;
   }
 
+  function accountDisplayText(acc, { showSite = true } = {}) {
+    if (!acc) return "";
+    const label = String(acc.label || "").trim();
+    const email = String(acc.email || "").trim();
+    if (showSite) return label || email;
+    if (email) return email;
+    const head = label.split(/\s*·\s*/)[0]?.trim();
+    return head || label;
+  }
+
   function monogramOf(title, host) {
     const clean = String(title || host || "S2").trim();
     const first = [...clean][0] || "S";
@@ -1125,6 +1135,7 @@
     validateIconUrl,
     validateBrowserTokenJson,
     siteKeysUrl,
+    accountDisplayText,
     computeProviderIds,
     optionsToRows,
     rowsToOptions,
@@ -2254,7 +2265,7 @@
     return btn;
   }
 
-  function createAccountSubRow(acc, dict, { disabled = false } = {}) {
+  function createAccountSubRow(acc, dict, { disabled = false, showSite = true } = {}) {
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
     const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict, { disabled });
     const busy = globalBusy || Boolean(savingKey);
@@ -2282,7 +2293,7 @@
     identity.className = "account-identity";
     const emailEl = document.createElement("span");
     emailEl.className = "account-email";
-    emailEl.textContent = acc.label;
+    emailEl.textContent = accountDisplayText(acc, { showSite });
     identity.append(emailEl);
 
     for (const m of currentModes) {
@@ -3715,7 +3726,7 @@
       }
 
       const accountSuffix = siteAccount
-        ? (siteAccount.email || siteAccount.label.replace(/\s*·\s*[^·]+$/, "") || siteAccount.label)
+        ? accountDisplayText(siteAccount, { showSite: false })
         : (!row.isDraft && !siteUrlChanged && serviceState === "ready" ? dict.notLoggedIn : "");
       const subEl = document.createElement("div");
       subEl.className = "site-sub";
@@ -4054,7 +4065,7 @@
         note.textContent = dict.siteDisabledHint;
         sub.append(note);
         if (siteAccount) {
-          sub.append(createAccountSubRow(siteAccount, dict, { disabled: true }));
+          sub.append(createAccountSubRow(siteAccount, dict, { disabled: true, showSite: false }));
         }
       } else {
         const accHead = document.createElement("div");
@@ -4094,7 +4105,7 @@
         sub.append(accHead);
 
         if (siteAccount) {
-          sub.append(createAccountSubRow(siteAccount, dict));
+          sub.append(createAccountSubRow(siteAccount, dict, { showSite: false }));
         } else if (drawerOpen) {
           sub.append(createSignInDrawer({
             drawerKey: row._key,

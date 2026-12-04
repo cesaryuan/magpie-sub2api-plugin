@@ -89,6 +89,8 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(appCode.includes('site-recharge-rate'));
   assert.ok(appCode.includes('edTopUpReadBtn'));
   assert.ok(appCode.includes('ed-inline-action'));
+  assert.ok(appCode.includes('showSite: false'));
+  assert.ok(appCode.includes('accountDisplayText'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {
@@ -225,6 +227,19 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(ui.siteKeysUrl('https://example.com/v1'), '');
   assert.equal(ui.siteKeysUrl('http://remote.example.com'), '');
   assert.equal(ui.siteKeysUrl('javascript:alert(1)'), '');
+
+  const sampleAcc = {
+    email: 'cesaryuan@qq.com',
+    label: 'cesaryuan@qq.com · 码愿 WishToApp · https://sub2api.wishtoapp.com',
+  };
+  assert.equal(ui.accountDisplayText(sampleAcc, { showSite: false }), 'cesaryuan@qq.com');
+  assert.equal(ui.accountDisplayText(sampleAcc), 'cesaryuan@qq.com · 码愿 WishToApp · https://sub2api.wishtoapp.com');
+  assert.equal(ui.accountDisplayText(sampleAcc, { showSite: true }), 'cesaryuan@qq.com · 码愿 WishToApp · https://sub2api.wishtoapp.com');
+  assert.equal(
+    ui.accountDisplayText({ email: '', label: 'cesaryuan@qq.com · 码愿 WishToApp · https://sub2api.wishtoapp.com' }, { showSite: false }),
+    'cesaryuan@qq.com',
+  );
+  assert.equal(ui.accountDisplayText({ email: 'cesaryuan@qq.com', label: '' }, { showSite: true }), 'cesaryuan@qq.com');
 });
 
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {
