@@ -138,7 +138,7 @@
       secLimits: "限额与费用",
       secConnection: "连接",
       edNameTemplate: "名称模板",
-      edNameTemplatePh: "{site} · {group} · {rate} · {key}",
+      edNameTemplatePh: "{site} · {group} · {rate}",
       edNameTemplateHint: "自定义生成的原生供应商名称，空变量与多余分隔符会自动清理；点击下方变量可插入：",
       edNamePreviewGroup: "分组：",
       edNamePreviewSite: "合并：",
@@ -391,7 +391,7 @@
       secLimits: "Limits and cost",
       secConnection: "Connection",
       edNameTemplate: "Name template",
-      edNameTemplatePh: "{site} · {group} · {rate} · {key}",
+      edNameTemplatePh: "{site} · {group} · {rate}",
       edNameTemplateHint: "Customize generated native provider names; empty variables and extra separators are cleaned automatically. Click a variable to insert:",
       edNamePreviewGroup: "Group: ",
       edNamePreviewSite: "Merged: ",
@@ -609,7 +609,7 @@
     return false;
   }
 
-  const DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate} · {key}";
+  const DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate}";
 
   const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
     nameTemplate: DEFAULT_NAME_TEMPLATE,

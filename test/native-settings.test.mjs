@@ -203,8 +203,8 @@ test("native providers use concise IDs, trailing #id key labels, group rate+key 
 
   // Short IDs: <slotId>-<keyId>
   assert.deepEqual(saved.map((p) => p.id), ["sub2api-wyz-12", "sub2api-wyz-45"])
-  // Group display names include rate multiplier and key name
-  assert.deepEqual(saved.map((p) => p.name), ["WYZ · Claude · 0.5x · cc-main", "WYZ · Codex · 1.5x · codex-work"])
+  // Group display names follow the default template ({site} · {group} · {rate})
+  assert.deepEqual(saved.map((p) => p.name), ["WYZ · Claude · 0.5x", "WYZ · Codex · 1.5x"])
   // Key labels place #id at the end
   assert.equal(saved[0].keyName, "Claude · cc-main · #12")
   assert.equal(saved[1].keyName, "Codex · codex-work · #45")
