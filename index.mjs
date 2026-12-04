@@ -1020,11 +1020,17 @@ function normalizePinnedSite(value) {
   try { return normalizeSite(value) } catch { return "" }
 }
 
-function normalizeProviderId(raw, fallbackIndex, used) {
+function normalizeProviderId(raw, fallbackIndex, used, { allowDefault = false } = {}) {
   let slug = typeof raw === "string"
     ? raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^[-_]+|[-_]+$/g, "")
     : ""
-  if (slug === ID) slug = ""
+  if (slug === ID) {
+    if (allowDefault && !used.has(ID)) {
+      used.add(ID)
+      return ID
+    }
+    slug = ""
+  }
   if (slug.startsWith(`${ID}-`)) slug = slug.slice(ID.length + 1)
   if (!slug || !/^[a-z0-9]/.test(slug)) slug = `site-${fallbackIndex}`
   const base = `${ID}-${slug}`.slice(0, 48).replace(/[-_]+$/, "") || `${ID}-site-${fallbackIndex}`
@@ -1037,29 +1043,65 @@ function normalizeProviderId(raw, fallbackIndex, used) {
   return candidate
 }
 
-function normalizeSiteSlots(options) {
-  if (!isObject(options) || !Array.isArray(options.sites)) return []
-  const used = new Set([ID])
+function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
+  if (!isObject(entry)) return null
+  const site = normalizePinnedSite(entry.site)
+  const rawId = typeof entry.id === "string" ? entry.id.trim() : ""
+  const rawName = typeof entry.name === "string" ? entry.name.trim() : ""
+  if (!site && !rawId && !rawName) return null
+  let host = ""
+  if (site) {
+    try { host = new URL(site).host } catch {}
+  }
+  const id = normalizeProviderId(rawId || rawName || host, index, used, { allowDefault })
+  const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
+  const icon = validateIconValue(entry.icon)
+  const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
+  return { id, name, site, icon, autoIcon }
+}
+
+function resolveProviderSlots(options) {
+  const opts = isObject(options) ? options : {}
+  const topName = typeof opts.name === "string" ? opts.name.trim() : ""
+  const topSite = normalizePinnedSite(opts.site)
+  const topIcon = validateIconValue(opts.icon)
+  const hasTopOverride = Boolean(topName || topSite || topIcon)
+  const rawSites = Array.isArray(opts.sites) ? opts.sites : []
+  const maxSlots = MAX_EXTRA_SITES + 1
+  const used = new Set()
   const slots = []
-  for (const entry of options.sites) {
-    if (slots.length >= MAX_EXTRA_SITES) break
-    if (!isObject(entry)) continue
-    const site = normalizePinnedSite(entry.site)
-    const rawId = typeof entry.id === "string" ? entry.id.trim() : ""
-    const rawName = typeof entry.name === "string" ? entry.name.trim() : ""
-    if (!site && !rawId && !rawName) continue
-    let host = ""
-    if (site) {
-      try { host = new URL(site).host } catch {}
-    }
-    const index = slots.length + 1
-    const id = normalizeProviderId(rawId || rawName || host, index, used)
-    const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
-    const icon = validateIconValue(entry.icon)
-    const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
-    slots.push({ id, name, site, icon, autoIcon })
+
+  if (hasTopOverride || rawSites.length === 0) {
+    used.add(ID)
+    slots.push({
+      id: ID,
+      name: cleanProviderName(topName, LABEL),
+      site: topSite,
+      icon: topIcon,
+      autoIcon: typeof opts.autoIcon === "boolean" ? opts.autoIcon : undefined,
+    })
+  }
+
+  for (const entry of rawSites) {
+    if (slots.length >= maxSlots) break
+    const slot = parseSiteSlotEntry(entry, slots.length + 1, used, { allowDefault: !hasTopOverride })
+    if (slot) slots.push(slot)
+  }
+
+  if (!slots.length) {
+    slots.push({
+      id: ID,
+      name: LABEL,
+      site: "",
+      icon: "",
+      autoIcon: typeof opts.autoIcon === "boolean" ? opts.autoIcon : undefined,
+    })
   }
   return slots
+}
+
+function normalizeSiteSlots(options) {
+  return resolveProviderSlots(options).slice(1)
 }
 
 function createSub2APIProvider(input, options, slotConfig = null) {
@@ -1251,12 +1293,13 @@ function createSub2APIProvider(input, options, slotConfig = null) {
 }
 
 export default async function Sub2APIPlugin(input, options) {
-  return createSub2APIProvider(input, options, null)
+  const slot = resolveProviderSlots(options)[0]
+  return createSub2APIProvider(input, options, slot)
 }
 
 function makeSiteSlot(index) {
   return async function Sub2APISiteSlot(input, options) {
-    const slot = normalizeSiteSlots(options)[index]
+    const slot = resolveProviderSlots(options)[index + 1]
     if (!slot) return {}
     return createSub2APIProvider(input, options, slot)
   }
@@ -1285,7 +1328,7 @@ export const _internal = {
   requestModelId, rewriteModelBody, extractMultipartBoundary, findMultipartModelSpan,
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
-  describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots,
+  describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots, resolveProviderSlots,
   clearSiteMetaCache: () => siteMetaCache.clear(),
   safeMessage, MODEL_DEFAULTS,
 }

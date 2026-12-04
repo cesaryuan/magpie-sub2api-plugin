@@ -14,12 +14,16 @@
       "en": "Sub2API model provider with account or browser-token login, balance and Pro daily check-in."
     },
     "options": {
-      "name": "Sub2API",
       "sites": [
         {
-          "id": "site1",
-          "name": "我的中转站",
-          "site": "https://sub2api.example.com"
+          "id": "sub2api",
+          "name": "中转站 A",
+          "site": "https://site-a.example.com"
+        },
+        {
+          "id": "site-b",
+          "name": "中转站 B",
+          "site": "https://site-b.example.com"
         }
       ]
     }

@@ -27,10 +27,11 @@ function mockFetch(handler) {
   return { restore() { globalThis.fetch = original; } };
 }
 
-test('normalizeSiteSlots sanitizes IDs, deduplicates collisions, and caps at 16 slots', () => {
-  const { normalizeSiteSlots } = pluginModule._internal;
-  const slots = normalizeSiteSlots({
+test('resolveProviderSlots supports flat parallel sites array, default sub2api reuse, deduplication, and legacy top-level overrides', () => {
+  const { resolveProviderSlots } = pluginModule._internal;
+  const flat = resolveProviderSlots({
     sites: [
+      { id: 'sub2api', name: 'RelayCore', site: 'https://relaycore.example.test/' },
       { id: 'CodeKey!!', name: 'CodeKey', site: `${SITE_A}/` },
       { id: 'codekey', name: 'CodeKey Backup', site: SITE_B },
       { name: '只有名字' },
@@ -38,28 +39,44 @@ test('normalizeSiteSlots sanitizes IDs, deduplicates collisions, and caps at 16 
       {},
     ],
   });
-  assert.equal(slots.length, 4);
-  assert.equal(slots[0].id, 'sub2api-codekey');
-  assert.equal(slots[0].name, 'CodeKey');
-  assert.equal(slots[0].site, SITE_A);
-  assert.equal(slots[1].id, 'sub2api-codekey-2');
-  assert.equal(slots[1].name, 'CodeKey Backup');
-  assert.equal(slots[2].id, 'sub2api-site-3');
-  assert.equal(slots[2].name, '只有名字');
-  assert.equal(slots[2].site, '');
-  assert.equal(slots[3].id, 'sub2api-only-host-example-test');
-  assert.equal(slots[3].name, 'only-host.example.test');
+  assert.equal(flat.length, 5);
+  assert.equal(flat[0].id, 'sub2api');
+  assert.equal(flat[0].name, 'RelayCore');
+  assert.equal(flat[0].site, 'https://relaycore.example.test');
+  assert.equal(flat[1].id, 'sub2api-codekey');
+  assert.equal(flat[1].name, 'CodeKey');
+  assert.equal(flat[1].site, SITE_A);
+  assert.equal(flat[2].id, 'sub2api-codekey-2');
+  assert.equal(flat[2].name, 'CodeKey Backup');
+  assert.equal(flat[3].id, 'sub2api-site-4');
+  assert.equal(flat[3].name, '只有名字');
+  assert.equal(flat[3].site, '');
+  assert.equal(flat[4].id, 'sub2api-only-host-example-test');
+  assert.equal(flat[4].name, 'only-host.example.test');
+
+  // When every site has its own custom id, no extra ghost 'sub2api' provider is added
+  const allCustom = resolveProviderSlots({
+    sites: [
+      { id: 'relaycore', name: 'RelayCore', site: 'https://relaycore.example.test' },
+      { id: 'codekey', name: 'CodeKey', site: SITE_A },
+    ],
+  });
+  assert.deepEqual(allCustom.map((s) => s.id), ['sub2api-relaycore', 'sub2api-codekey']);
+
+  // Empty or invalid sites falls back to default sub2api
+  const fallback = resolveProviderSlots({ sites: [{}] });
+  assert.deepEqual(fallback.map((s) => s.id), ['sub2api']);
 });
 
-test('options.name and options.sites create independent named providers with pinned sites and isolated auth persistence', async () => {
+test('flat sites array creates independent named providers with pinned sites and isolated auth persistence', async () => {
   const saves = [];
   const input = {
     magpie: true,
     client: { auth: { set: async (req) => { saves.push(req); } } },
   };
   const options = {
-    name: '主站 RelayCore',
     sites: [
+      { id: 'sub2api', name: '主站 RelayCore', site: 'https://relaycore.example.test' },
       { id: 'codekey', name: 'CodeKey', site: SITE_A, icon: 'https://codekey.example.test/logo.png' },
       { id: 'wishtoapp', name: '码愿 WishToApp', site: SITE_B },
     ],

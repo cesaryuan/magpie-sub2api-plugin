@@ -118,28 +118,21 @@ magpie plugin login sub2api
 
 ```json
 {
-  "plugins": [
-    {
-      "spec": "github:gufeng0/sub2api-magpie-plugin",
-      "options": {
-        "name": "主中转站",
-        "site": "https://relaycore.cn",
-        "sites": [
-          { "id": "codekey", "name": "CodeKey", "site": "https://codekey.ai" },
-          { "id": "wishtoapp", "name": "码愿 WishToApp", "site": "https://sub2api.wishtoapp.com" }
-        ]
-      }
-    }
+  "sites": [
+    { "id": "sub2api", "name": "RelayCore", "site": "https://relaycore.cn" },
+    { "id": "codekey", "name": "CodeKey", "site": "https://codekey.ai" },
+    { "id": "wishtoapp", "name": "码愿 WishToApp", "site": "https://sub2api.wishtoapp.com" }
   ]
 }
 ```
 
 配置说明：
 
-- `name`（可选）：自定义默认 `sub2api` 供应商的显示名称。
-- `site`（可选）：为默认供应商固定站点地址（配置后登录时无需再手动输入站点地址）。
-- `icon`（可选）：手动指定图标 HTTPS URL 或 `data:image/*`；未配置时自动从站点获取。
-- `sites`（可选，最多 16 个）：每个条目都会在 Magpie 中注册为独立的供应商（ID 自动规范化为 `sub2api-<id>`，如 `sub2api-codekey`、`sub2api-wishtoapp`），支持 `id`、`name`、`site`、`icon`、`autoIcon`。未配置 `sites` 时不会产生任何多余供应商。
+- `sites`（推荐，最多 17 个并列站点）：每个条目都会在 Magpie 中注册为独立的供应商卡片，支持 `id`、`name`、`site`、`icon`、`autoIcon`。
+  - `"id": "sub2api"` 会直接复用默认 `sub2api` 供应商 ID（已有登录账号无需重新登录）；其他 `id` 会规范化为 `sub2api-<id>`（如 `sub2api-codekey`、`sub2api-wishtoapp`）。
+  - `site` 为可选的固定站点地址，配置后登录时无需再手动输入网址。
+  - `icon` 可选，不填时自动从站点获取图标。
+- 如果只需要改默认单个供应商的名称/站点，也可以简写为 `{ "name": "RelayCore", "site": "https://relaycore.cn" }`。未配置任何选项时只注册默认的 **Sub2API** 供应商，不会产生多余条目。
 
 修改 `plugins.json` 后重启/重载 Magpie 生效。
 
