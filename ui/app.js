@@ -83,6 +83,7 @@
       modeHintSite: "该账号所有 Key 合并到一张原生卡片，由 Magpie 统一调度。",
       currentModePrefix: "当前：",
       pruneLabel: "删除无可用 Key 的原生供应商",
+      pruneTip: "勾选后，同步 Key 时会删除站点上已无可用 Key 的原生供应商卡片；未勾选则仅清空失效 Key 并保留卡片设置",
       actionSwitch: "切换模式",
       actionSwitchTip: "预览并切换该账号在 Magpie 中的供应商模式",
       actionSync: "同步 Key",
@@ -111,16 +112,18 @@
       refProvider: "供应商",
       serviceErrorPrefix: "账号服务不可用：",
       expandAria: "展开或收起站点详情",
-      globalNativeBtn: "原生默认配置",
-      siteNativeBtn: "原生配置",
-      globalNativeTitle: "原生供应商全局默认配置",
-      siteNativeTitle: (n) => `原生供应商配置 · ${n}`,
+      globalNativeBtn: "供应商配置",
+      siteNativeBtn: "供应商配置",
+      nativeConfigTip: "生成的供应商的默认配置",
+      dragTip: "拖动调整站点顺序",
+      globalNativeTitle: "供应商配置",
+      siteNativeTitle: (n) => `供应商配置 · ${n}`,
       scopeGlobal: "全局默认",
       scopeSite: "站点覆盖",
-      globalNativeSub: "新建原生供应商时自动应用；同步 Key 时将已自定义的配置同步到已有原生供应商。单个站点可覆盖以下任意项。",
+      globalNativeSub: "生成的供应商的全局默认配置；同步 Key 时将已自定义项同步到已有原生供应商，单个站点可覆盖任意项。",
       siteNativeSub: "优先于全局配置，未修改的项自动沿用全局配置。点击「站点」标签可恢复单项继承全局。",
-      nativeSaved: "原生供应商配置已保存（新建或点击「同步 Key」时生效）。",
-      nativeDraftUpdated: "已暂存站点原生配置，保存该站点后生效。",
+      nativeSaved: "供应商配置已保存（新建或点击「同步 Key」时生效）。",
+      nativeDraftUpdated: "已暂存站点供应商配置，保存该站点后生效。",
       nativeResetGlobal: "恢复默认",
       nativeResetSite: "恢复使用全局配置",
       siteOverrideBadge: "站点",
@@ -317,6 +320,7 @@
       modeHintSite: "Merges all keys into one native provider card managed directly by Magpie.",
       currentModePrefix: "Current: ",
       pruneLabel: "Delete native providers without usable keys",
+      pruneTip: "When checked, Sync keys deletes native provider cards with no usable keys; otherwise clears expired keys and keeps card settings",
       actionSwitch: "Switch",
       actionSwitchTip: "Preview and switch this account's provider mode in Magpie",
       actionSync: "Sync keys",
@@ -345,16 +349,18 @@
       refProvider: "Provider",
       serviceErrorPrefix: "Account service unavailable: ",
       expandAria: "Expand or collapse site details",
-      globalNativeBtn: "Native defaults",
-      siteNativeBtn: "Native config",
-      globalNativeTitle: "Global native provider defaults",
-      siteNativeTitle: (n) => `Native provider config · ${n}`,
-      scopeGlobal: "Global",
+      globalNativeBtn: "Provider config",
+      siteNativeBtn: "Provider config",
+      nativeConfigTip: "Default configuration for generated providers",
+      dragTip: "Drag to reorder sites",
+      globalNativeTitle: "Provider config",
+      siteNativeTitle: (n) => `Provider config · ${n}`,
+      scopeGlobal: "Global default",
       scopeSite: "Site override",
-      globalNativeSub: "Applied when creating native providers; customized fields also sync to existing native cards on Sync keys. Sites can override any field.",
+      globalNativeSub: "Default configuration for generated native providers; customized fields also sync to existing native cards on Sync keys. Sites can override any field.",
       siteNativeSub: "Takes precedence over global defaults; unchanged fields inherit from global. Click a Site badge to reset a single field.",
-      nativeSaved: "Native provider config saved (applied on create or Sync keys).",
-      nativeDraftUpdated: "Site native config staged; save this site to persist.",
+      nativeSaved: "Provider config saved (applied on create or Sync keys).",
+      nativeDraftUpdated: "Site provider config staged; save this site to persist.",
       nativeResetGlobal: "Restore defaults",
       nativeResetSite: "Use global defaults",
       siteOverrideBadge: "Site",
@@ -1306,11 +1312,10 @@
     if (input) input.focus();
   }
 
-  async function moveRow(index, delta) {
-    const target = index + delta;
-    if (target < 0 || target >= rows.length || savingKey) return;
-    const [moved] = rows.splice(index, 1);
-    rows.splice(target, 0, moved);
+  async function moveRowTo(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length || savingKey || globalBusy) return;
+    const [moved] = rows.splice(from, 1);
+    rows.splice(to, 0, moved);
     setNotice("", "");
     const savedRows = rows.filter((r) => !r.isDraft && r._saved).map((r) => ({
       ...r,
@@ -1326,6 +1331,100 @@
     } else {
       render();
     }
+  }
+
+  function startRowDrag(e, handle, item) {
+    if (e.button !== 0 || e.isPrimary === false || rows.length < 2 || savingKey || globalBusy) return;
+    const items = [...el.list.querySelectorAll(":scope > .site-item")];
+    const from = items.indexOf(item);
+    if (from < 0) return;
+
+    const pointer = e.pointerId;
+    const y0 = e.clientY;
+    const grab = y0 - item.getBoundingClientRect().top;
+    let dragging = false;
+    let ended = false;
+    let to = from;
+    let y = y0;
+    let frame = 0;
+
+    const paint = () => {
+      frame = 0;
+      if (!dragging || !items.every((n) => n.isConnected)) return finish(false);
+      const listTop = el.list.getBoundingClientRect().top;
+      const tops = items.map((n) => listTop + n.offsetTop);
+      const heights = items.map((n) => n.offsetHeight);
+      const h = heights[from];
+      const lo = tops[0] - tops[from];
+      const hi = tops[tops.length - 1] + heights[heights.length - 1] - h - tops[from];
+      const d = Math.max(lo, Math.min(hi, y - grab - tops[from]));
+      item.style.transform = `translateY(${d}px)`;
+
+      const mid = tops[from] + d + h / 2;
+      to = from;
+      if (d > 0) {
+        while (to < items.length - 1 && mid >= tops[to + 1] + heights[to + 1] / 2) to++;
+      } else {
+        while (to > 0 && mid <= tops[to - 1] + heights[to - 1] / 2) to--;
+      }
+      if (d <= lo && from > 0) to = 0;
+      else if (d >= hi && from < items.length - 1) to = items.length - 1;
+
+      items.forEach((n, i) => {
+        if (i === from) return;
+        const shift = i > from && i <= to ? -h : i < from && i >= to ? h : 0;
+        n.style.transform = shift ? `translateY(${shift}px)` : "";
+      });
+    };
+
+    const onMove = (ev) => {
+      if (ev.pointerId !== pointer) return;
+      y = ev.clientY;
+      if (!dragging) {
+        if (Math.abs(y - y0) < 4) return;
+        dragging = true;
+        handle.dataset.dragged = "1";
+        el.list.classList.add("is-sorting");
+        item.classList.add("is-dragging");
+        window.getSelection?.()?.removeAllRanges();
+        try { handle.setPointerCapture(pointer); } catch {}
+      }
+      ev.preventDefault();
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+
+    const onKey = (ev) => {
+      if (ev.key === "Escape") finish(false);
+    };
+
+    const finish = (save, ev) => {
+      if (ended || (ev?.pointerId != null && ev.pointerId !== pointer)) return;
+      if (save && dragging && ev) {
+        y = ev.clientY;
+        cancelAnimationFrame(frame);
+        paint();
+      }
+      ended = true;
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKey, true);
+      try { if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer); } catch {}
+      el.list.classList.remove("is-sorting");
+      item.classList.remove("is-dragging");
+      items.forEach((n) => { n.style.transform = ""; });
+      if (save && dragging && to !== from) moveRowTo(from, to);
+      setTimeout(() => { delete handle.dataset.dragged; }, 0);
+    };
+
+    const onUp = (ev) => finish(true, ev);
+    const onCancel = (ev) => finish(false, ev);
+
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKey, true);
   }
 
   async function confirmDeleteRow(row) {
@@ -1626,6 +1725,7 @@
     if (canPrune) {
       const pruneLbl = document.createElement("label");
       pruneLbl.className = "check-label";
+      pruneLbl.title = dict.pruneTip;
       const pruneCb = document.createElement("input");
       pruneCb.type = "checkbox";
       pruneCb.checked = !!draft.prune;
@@ -2639,6 +2739,8 @@
     el.subtitle.textContent = dict.subtitle;
     const globalCount = countNativeOverrides(options.nativeDefaults);
     el.btnGlobalNative.textContent = globalCount ? `${dict.globalNativeBtn} · ${globalCount}` : dict.globalNativeBtn;
+    el.btnGlobalNative.dataset.tip = dict.nativeConfigTip;
+    el.btnGlobalNative.title = dict.nativeConfigTip;
     el.btnGlobalNative.disabled = busy;
     el.btnAdd.textContent = dict.add;
     el.btnAdd.disabled = busy || rows.length >= MAX_SITES;
@@ -2697,6 +2799,7 @@
     const busy = Boolean(savingKey) || globalBusy;
     el.list.replaceChildren();
     el.list.classList.toggle("is-empty", rows.length === 0);
+    el.list.classList.toggle("is-single", rows.length < 2);
 
     if (!rows.length) {
       const empty = document.createElement("div");
@@ -2764,16 +2867,33 @@
       const mainRow = document.createElement("div");
       mainRow.className = "site-row";
 
-      const trigger = document.createElement("button");
-      trigger.type = "button";
-      trigger.className = "site-row-trigger";
-      trigger.setAttribute("aria-expanded", String(!!row.open));
-      trigger.addEventListener("click", () => {
+      const dragHandle = document.createElement("button");
+      dragHandle.type = "button";
+      dragHandle.className = "drag-handle";
+      if (rows.length >= 2) {
+        dragHandle.title = dict.dragTip;
+        dragHandle.setAttribute("aria-label", dict.dragTip);
+      }
+      const avatar = createAvatar(row, titleText, host);
+      dragHandle.append(avatar);
+      dragHandle.addEventListener("pointerdown", (e) => startRowDrag(e, dragHandle, item));
+      dragHandle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (dragHandle.dataset.dragged) return;
         row.open = !row.open;
         render();
       });
 
-      const avatar = createAvatar(row, titleText, host);
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "site-row-trigger";
+      trigger.setAttribute("aria-expanded", String(!!row.open));
+      trigger.addEventListener("pointerdown", (e) => startRowDrag(e, trigger, item));
+      trigger.addEventListener("click", () => {
+        if (trigger.dataset.dragged) return;
+        row.open = !row.open;
+        render();
+      });
 
       const who = document.createElement("div");
       who.className = "site-who";
@@ -2808,7 +2928,7 @@
       subEl.textContent = subParts.join(" · ") || dict.sitePlaceholder;
 
       who.append(line1, subEl);
-      trigger.append(avatar, who);
+      trigger.append(who);
 
       // Right horizontal strip: contextual Save/Discard + inline mode switcher / sign-in + status + chevron
       const right = document.createElement("div");
@@ -2840,6 +2960,64 @@
 
       saveGroup.append(btnDiscard, btnSaveRow);
       right.append(saveGroup);
+
+      if (row.open) {
+        const siteOverrideCount = countNativeOverrides(row.nativeDefaults);
+        const btnSiteNative = document.createElement("button");
+        btnSiteNative.type = "button";
+        btnSiteNative.className = "btn btn-sm " + (siteOverrideCount ? "btn-subtle" : "btn-ghost");
+        btnSiteNative.textContent = siteOverrideCount ? `${dict.siteNativeBtn} · ${siteOverrideCount}` : dict.siteNativeBtn;
+        btnSiteNative.dataset.tip = dict.nativeConfigTip;
+        btnSiteNative.title = dict.nativeConfigTip;
+        btnSiteNative.disabled = busy;
+        btnSiteNative.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openNativeModal({ scope: "site", row });
+        });
+        right.append(btnSiteNative);
+
+        if (!row.isDraft) {
+          if (row.confirmDelete) {
+            const confirmWrap = document.createElement("span");
+            confirmWrap.className = "row-confirm-delete";
+            const btnConfirmDel = document.createElement("button");
+            btnConfirmDel.type = "button";
+            btnConfirmDel.className = "btn btn-sm btn-danger-solid";
+            btnConfirmDel.textContent = dict.confirmRemove;
+            btnConfirmDel.disabled = busy;
+            btnConfirmDel.addEventListener("click", (e) => {
+              e.stopPropagation();
+              confirmDeleteRow(row);
+            });
+
+            const btnCancelDel = document.createElement("button");
+            btnCancelDel.type = "button";
+            btnCancelDel.className = "btn btn-sm btn-ghost";
+            btnCancelDel.textContent = dict.cancel;
+            btnCancelDel.disabled = busy;
+            btnCancelDel.addEventListener("click", (e) => {
+              e.stopPropagation();
+              row.confirmDelete = false;
+              render();
+            });
+            confirmWrap.append(btnConfirmDel, btnCancelDel);
+            right.append(confirmWrap);
+          } else {
+            const btnDel = document.createElement("button");
+            btnDel.type = "button";
+            btnDel.className = "btn btn-sm btn-ghost btn-danger";
+            btnDel.textContent = dict.remove;
+            btnDel.disabled = busy;
+            btnDel.addEventListener("click", (e) => {
+              e.stopPropagation();
+              rows.forEach((r) => { r.confirmDelete = false; });
+              row.confirmDelete = true;
+              render();
+            });
+            right.append(btnDel);
+          }
+        }
+      }
 
       if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
         if (!row.open && singleAcc) {
@@ -2903,7 +3081,7 @@
       });
       right.append(chevron);
 
-      mainRow.append(trigger, right);
+      mainRow.append(dragHandle, trigger, right);
       item.append(mainRow);
 
       // ---- Expanded Inline Workbench Panel (4-column horizontal edit + toolbar + accounts/login) ----
@@ -2999,87 +3177,6 @@
         }).wrap,
       );
       panel.append(editGrid);
-
-      // Compact inline toolbar (move, delete, prune option for single-account, + add account)
-      const toolbar = document.createElement("div");
-      toolbar.className = "panel-toolbar";
-
-      const tbLeft = document.createElement("div");
-      tbLeft.className = "panel-toolbar-left";
-
-      const btnUp = document.createElement("button");
-      btnUp.type = "button";
-      btnUp.className = "btn btn-ghost btn-icon";
-      btnUp.title = dict.up;
-      btnUp.setAttribute("aria-label", dict.up);
-      btnUp.textContent = "↑";
-      btnUp.disabled = busy || index === 0;
-      btnUp.addEventListener("click", () => moveRow(index, -1));
-
-      const btnDown = document.createElement("button");
-      btnDown.type = "button";
-      btnDown.className = "btn btn-ghost btn-icon";
-      btnDown.title = dict.down;
-      btnDown.setAttribute("aria-label", dict.down);
-      btnDown.textContent = "↓";
-      btnDown.disabled = busy || index === rows.length - 1;
-      btnDown.addEventListener("click", () => moveRow(index, 1));
-
-      tbLeft.append(btnUp, btnDown);
-
-      if (row.confirmDelete) {
-        const confirmWrap = document.createElement("span");
-        confirmWrap.className = "row-confirm-delete";
-        const btnConfirmDel = document.createElement("button");
-        btnConfirmDel.type = "button";
-        btnConfirmDel.className = "btn btn-sm btn-danger-solid";
-        btnConfirmDel.textContent = dict.confirmRemove;
-        btnConfirmDel.disabled = busy;
-        btnConfirmDel.addEventListener("click", () => confirmDeleteRow(row));
-
-        const btnCancelDel = document.createElement("button");
-        btnCancelDel.type = "button";
-        btnCancelDel.className = "btn btn-sm btn-ghost";
-        btnCancelDel.textContent = dict.cancel;
-        btnCancelDel.disabled = busy;
-        btnCancelDel.addEventListener("click", () => {
-          row.confirmDelete = false;
-          render();
-        });
-        confirmWrap.append(btnConfirmDel, btnCancelDel);
-        tbLeft.append(confirmWrap);
-      } else {
-        const btnDel = document.createElement("button");
-        btnDel.type = "button";
-        btnDel.className = "btn btn-ghost btn-danger";
-        btnDel.textContent = dict.remove;
-        btnDel.disabled = busy;
-        btnDel.addEventListener("click", () => {
-          if (row.isDraft) {
-            confirmDeleteRow(row);
-          } else {
-            rows.forEach((r) => { r.confirmDelete = false; });
-            row.confirmDelete = true;
-            render();
-          }
-        });
-        tbLeft.append(btnDel);
-      }
-
-      const tbRight = document.createElement("div");
-      tbRight.className = "panel-toolbar-right";
-
-      const siteOverrideCount = countNativeOverrides(row.nativeDefaults);
-      const btnSiteNative = document.createElement("button");
-      btnSiteNative.type = "button";
-      btnSiteNative.className = "btn btn-sm " + (siteOverrideCount ? "btn-subtle" : "btn-ghost");
-      btnSiteNative.textContent = siteOverrideCount ? `${dict.siteNativeBtn} · ${siteOverrideCount}` : dict.siteNativeBtn;
-      btnSiteNative.disabled = busy;
-      btnSiteNative.addEventListener("click", () => openNativeModal({ scope: "site", row }));
-      tbRight.append(btnSiteNative);
-
-      toolbar.append(tbLeft, tbRight);
-      panel.append(toolbar);
 
       // Expanded accounts area: always show existing accounts & sign-in controls clearly
       const sub = document.createElement("div");
