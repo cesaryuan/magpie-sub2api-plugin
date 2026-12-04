@@ -2,6 +2,8 @@
 
 给 [Magpie](https://github.com/yetone/magpie) 添加 **Sub2API 模型供应商**。登录时填写站点地址、邮箱和密码；插件自动取得账号的模型 API Key、读取模型列表，并将模型提供给 Magpie 中的代理。每日签到和余额查询是该供应商的附加功能。
 
+已登录的账号也可以同步为 **Magpie 原生自定义供应商**，用 Magpie 自己的网关直接访问 Sub2API，并在原生供应商界面管理卡片。
+
 ## 功能
 
 - 多站点、多账户：每次添加账户填写自己的 Sub2API 站点地址，模型请求使用该账户的站点和密钥。
@@ -140,6 +142,18 @@ magpie plugin login sub2api
 - 如果只需要改默认单个供应商的名称/站点，也可以简写为 `{ "name": "我的中转站", "site": "https://site-a.example.com" }`。未配置任何选项时只注册默认的 **Sub2API** 供应商，不会产生多余条目。
 
 修改 `plugins.json` 后重启/重载 Magpie 生效。
+
+## 同步为 Magpie 原生自定义供应商
+
+1. 登录 Sub2API 插件账号，打开 Magpie 的 **用量 / Usage** 页面，找到该账号的卡片。
+2. 选择 **按分组同步为原生供应商**，为每个有可用 Key 的分组创建一张卡片。同一模型在不同分组使用不同额度或倍率时，选这种方式。也可以选 **按站点同步为原生供应商**，将这个账号的 Key 合到一张卡片，由 Magpie 原生路由选择 Key。
+3. 在 **供应商 / Providers** 打开生成的卡片。首次使用可点 **获取模型 / Fetch models**，再像其它原生供应商一样调整名称、模型、路由、备用供应商或充值汇率。
+
+需要 Magpie 支持用量卡片操作。也可以用 `magpie quota action sub2api` 查看操作，然后运行 `magpie quota action sub2api sync-native-group` 或 `magpie quota action sub2api sync-native-site`。有多个账号时，按命令提示指定账号。
+
+原生卡片的 Key 随手动同步更新。再次执行同一种同步时，以站点完整的可用 Key 列表为准，保留卡片设置及仍有效 Key 的排序和权重。分组已无可用 Key 时，清空对应卡片上的 Key 并保留卡片。站点读取失败时保留原生配置。两种同步方式各自管理其创建的卡片。原生卡片直接访问中转站，签到及带分组前缀的模型仍可在原插件供应商中使用。
+
+同步会将模型 API Key 写入 Magpie 的 `providers.json`，余额查询默认使用 Sub2API 的 Key 用量接口。站点密码、登录令牌和刷新令牌继续保存在插件的会话中。Magpie 会重载原生配置。如果供应商页已打开，可重新进入页面查看结果。
 
 ## 凭据与模型
 

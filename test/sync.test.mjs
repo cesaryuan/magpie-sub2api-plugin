@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import pluginModule from '../index.mjs';
 import { savedKeyRecords } from '../internal.mjs';
 
@@ -96,6 +99,102 @@ async function hooks() {
   });
   return { value, saves };
 }
+
+test('native sync actions update a renamed group card, keep user edits, and clear vanished keys', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sub2api-native-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const plugin = await pluginModule({ directory, magpie: { cardActions: true } });
+  const auth = panelAuth({}, { site: SITE + '/relay' });
+  const getAuth = async () => auth;
+  const other = keyItem({ id: 22, key: MODEL_KEY_TWO, group: { id: 2, name: 'Group Two', platform: 'openai' } });
+  const mocked = mockFetch(
+    envelope({ email: EMAIL, balance: 2.5 }),
+    keysPage([keyItem(), other]), envelope([]),
+    keysPage([keyItem({ group: { id: 1, name: 'Renamed Group', platform: 'anthropic' } })]), envelope([]),
+    keysPage([keyItem({ key: 'masked***' })]),
+    keysPage([]),
+  );
+  t.after(mocked.restore);
+
+  const usage = await plugin.auth.usage(getAuth);
+  const groupAction = usage.actions[0].id;
+  assert.equal(usage.balance, '$2.50');
+  assert.ok(usage.user.includes('/relay'));
+  assert.ok(usage.actions[0].confirm);
+
+  const file = path.join(directory, 'providers.json');
+  const existing = { id: 'unrelated', name: 'Unrelated provider', chat: 'https://other.example/v1', key: 'sk-other' };
+  fs.writeFileSync(file, JSON.stringify({ providers: [existing], search: 'unrelated' }));
+
+  const imported = await plugin.auth.action(getAuth, undefined, { id: groupAction });
+  assert.match(imported.message, /新增 2 个/);
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const first = data.providers.find((provider) => provider.key === MODEL_KEY);
+  const second = data.providers.find((provider) => provider.key === MODEL_KEY_TWO);
+  assert.equal(first.anthropic, SITE + '/relay');
+  assert.equal(second.responses, SITE + '/relay/v1');
+  assert.equal(first.balanceURL, SITE + '/relay/' + ['v1', 'usage'].join('/'));
+  assert.equal(first.balancePath, '$remaining');
+  assert.ok(!JSON.stringify(data).includes(ACCESS));
+  first.was = [first.id];
+  first.id = 'my-relay';
+  first.name = 'My relay';
+  first.routing = 'rotate';
+  first.keyWeight = 3;
+  fs.writeFileSync(file, JSON.stringify(data));
+
+  await plugin.auth.action(getAuth, undefined, { id: groupAction });
+  const updated = fs.readFileSync(file, 'utf8');
+  const next = JSON.parse(updated);
+  assert.equal(next.providers.length, 3);
+  assert.deepEqual(next.providers[0], existing);
+  assert.equal(next.search, 'unrelated');
+  const edited = next.providers.find((provider) => provider.id === 'my-relay');
+  assert.equal(edited.name, 'My relay');
+  assert.equal(edited.routing, 'rotate');
+  assert.equal(edited.keyWeight, 3);
+  assert.equal(next.providers.find((provider) => provider.id === second.id).key, '');
+
+  await assert.rejects(plugin.auth.action(getAuth, undefined, { id: groupAction }), /无法读取完整/);
+  assert.equal(fs.readFileSync(file, 'utf8'), updated);
+
+  await plugin.auth.action(getAuth, undefined, { id: groupAction });
+  const emptied = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(emptied.providers.find((provider) => provider.id === 'my-relay').key, '');
+});
+
+test('site sync separates same-email accounts on different relays and tags mixed protocol keys', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sub2api-native-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const plugin = await pluginModule({ directory, magpie: { cardActions: true } });
+  const secondSite = 'https://second-relay.example.test';
+  const other = keyItem({ id: 22, key: MODEL_KEY_TWO, group: { id: 2, name: 'Group Two', platform: 'openai' } });
+  const mocked = mockFetch(
+    envelope({ email: EMAIL, balance: 4 }),
+    envelope({ email: EMAIL, balance: 7 }),
+    keysPage([keyItem(), other]), envelope([]),
+    keysPage([other]), envelope([]),
+  );
+  t.after(mocked.restore);
+  const first = async () => panelAuth();
+  const second = async () => panelAuth({}, { site: secondSite });
+  const firstUsage = await plugin.auth.usage(first);
+  const secondUsage = await plugin.auth.usage(second);
+  assert.notEqual(firstUsage.user, secondUsage.user);
+  const siteAction = firstUsage.actions[1].id;
+  await plugin.auth.action(first, undefined, { id: siteAction });
+  await plugin.auth.action(second, undefined, { id: siteAction });
+
+  const { providers } = JSON.parse(fs.readFileSync(path.join(directory, 'providers.json'), 'utf8'));
+  assert.equal(providers.length, 2);
+  const relay = providers.find((provider) => provider.website === SITE);
+  assert.equal(relay.keyProtocol, 'anthropic');
+  assert.equal(relay.keys[0].protocol, 'responses');
+  assert.equal(relay.keys[0].key, MODEL_KEY_TWO);
+  const secondRelay = providers.find((provider) => provider.website === secondSite);
+  assert.equal(secondRelay.key, MODEL_KEY_TWO);
+  assert.equal(secondRelay.anthropic, undefined);
+});
 
 test('legacy auth without panel login uses its stored key and never reads the key list', async () => {
   const { value, saves } = await hooks();
