@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey,
   isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
@@ -14,8 +16,12 @@ const MAX_EXTRA_SITES = 16
 const LEGACY_MARKER = "@sub2api:"
 const NAMESPACE_TOKEN = /^([gk])([A-Za-z0-9._~%-]{1,200})(?::k([A-Za-z0-9._~%-]{1,200}))?$/
 const SITE_META_CACHE_TTL = 30 * 60 * 1000
+const SITE_META_DISK_TTL = 24 * 60 * 60 * 1000
 const SITE_META_CACHE_LIMIT = 64
+const SITE_META_BOOT_TIMEOUT = 1_500
+const SITE_META_FILE = "sub2api-site-meta.json"
 const siteMetaCache = new Map()
+const siteMetaFlights = new Map()
 const OPERATION_OPTIONS = [
   { label: "使用现有 Key（默认）", value: "use" },
   { label: "新增 API Key", value: "add" },
@@ -776,7 +782,96 @@ function extractRawEmail(auth, site) {
   return email
 }
 
-async function ensureSiteMeta(site, { signal, enabled = false } = {}) {
+function readJsonObjectBestEffort(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "")
+    const parsed = JSON.parse(raw)
+    return isObject(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function readCachedSiteMeta(dir, site) {
+  if (!nonEmpty(site)) return { icon: "", siteName: "", stale: true }
+  let canonical
+  try { canonical = normalizeSite(site) } catch { return { icon: "", siteName: "", stale: true } }
+  const now = Date.now()
+  const mem = siteMetaCache.get(canonical)
+  if (mem) {
+    return {
+      icon: mem.icon || "",
+      siteName: mem.siteName || "",
+      stale: now - mem.at >= SITE_META_CACHE_TTL,
+    }
+  }
+  if (!nonEmpty(dir)) return { icon: "", siteName: "", stale: true }
+
+  const disk = readJsonObjectBestEffort(path.join(dir, SITE_META_FILE))
+  const entry = disk && isObject(disk[canonical]) ? disk[canonical] : null
+  if (entry) {
+    const icon = validateIconValue(entry.icon)
+    const siteName = cleanSiteName(entry.siteName)
+    const at = typeof entry.at === "number" && Number.isFinite(entry.at) ? entry.at : 0
+    if (icon || siteName) {
+      siteMetaCache.set(canonical, { icon, siteName, at })
+      while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+      return { icon, siteName, stale: now - at >= SITE_META_DISK_TTL }
+    }
+  }
+
+  // Warm seed from already signed-in accounts in plugin-auth.json (0ms, avoids cold network fetch after plugin updates)
+  const auths = readJsonObjectBestEffort(path.join(dir, "plugin-auth.json"))
+  if (auths) {
+    for (const auth of Object.values(auths)) {
+      if (!isObject(auth)) continue
+      const authSite = meta(auth, "site")
+      if (!nonEmpty(authSite)) continue
+      let normalized
+      try { normalized = normalizeSite(authSite) } catch { continue }
+      if (normalized !== canonical) continue
+      const icon = validateIconValue(meta(auth, "siteIcon"))
+      const siteName = cleanSiteName(meta(auth, "siteName"))
+      if (icon || siteName) {
+        siteMetaCache.set(canonical, { icon, siteName, at: now })
+        while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+        return { icon, siteName, stale: !icon || !siteName }
+      }
+    }
+  }
+  return { icon: "", siteName: "", stale: true }
+}
+
+function persistSiteMeta(dir, canonical, { icon = "", siteName = "" } = {}) {
+  if (!nonEmpty(dir) || !nonEmpty(canonical)) return
+  const compactIcon = compactPersistedIcon(icon)
+  const cleanName = cleanSiteName(siteName)
+  if (!compactIcon && !cleanName) return
+  const filePath = path.join(dir, SITE_META_FILE)
+  try {
+    const existing = readJsonObjectBestEffort(filePath) ?? {}
+    const next = { ...existing }
+    next[canonical] = {
+      ...(cleanName ? { siteName: cleanName } : {}),
+      ...(compactIcon ? { icon: compactIcon } : {}),
+      at: Date.now(),
+    }
+    const keys = Object.keys(next)
+    if (keys.length > SITE_META_CACHE_LIMIT) {
+      keys.sort((a, b) => (Number(next[a]?.at) || 0) - (Number(next[b]?.at) || 0))
+      for (const oldKey of keys.slice(0, keys.length - SITE_META_CACHE_LIMIT)) delete next[oldKey]
+    }
+    const tmp = `${filePath}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 })
+    try {
+      fs.renameSync(tmp, filePath)
+    } catch {
+      fs.rmSync(tmp, { force: true })
+    }
+  } catch {}
+}
+
+async function ensureSiteMeta(site, { signal, enabled = false, dir = "" } = {}) {
   if (!enabled || !nonEmpty(site)) return { icon: "", siteName: "" }
   let canonical
   try { canonical = normalizeSite(site) } catch { return { icon: "", siteName: "" } }
@@ -785,11 +880,27 @@ async function ensureSiteMeta(site, { signal, enabled = false } = {}) {
   if (cached && now - cached.at < SITE_META_CACHE_TTL) {
     return { icon: cached.icon, siteName: cached.siteName }
   }
-  const found = await discoverSiteIcon(canonical, { signal })
-  siteMetaCache.delete(canonical)
-  siteMetaCache.set(canonical, { icon: found.icon, siteName: found.siteName, at: now })
-  while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
-  return found
+  const inFlight = siteMetaFlights.get(canonical)
+  if (inFlight) {
+    const found = await inFlight
+    if (dir) persistSiteMeta(dir, canonical, found)
+    return found
+  }
+  const task = (async () => {
+    const found = await discoverSiteIcon(canonical, { signal })
+    const savedAt = Date.now()
+    siteMetaCache.delete(canonical)
+    siteMetaCache.set(canonical, { icon: found.icon, siteName: found.siteName, at: savedAt })
+    while (siteMetaCache.size > SITE_META_CACHE_LIMIT) siteMetaCache.delete(siteMetaCache.keys().next().value)
+    if (dir) persistSiteMeta(dir, canonical, found)
+    return found
+  })()
+  siteMetaFlights.set(canonical, task)
+  try {
+    return await task
+  } finally {
+    if (siteMetaFlights.get(canonical) === task) siteMetaFlights.delete(canonical)
+  }
 }
 
 function mergeSiteMeta(auth, site, { icon = "", siteName = "" } = {}) {
@@ -1172,10 +1283,24 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   let discoveredIcon = explicitIcon || ""
 
   if (pinnedSite && siteMetaAuto && (!explicitName || !explicitIcon)) {
-    const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(3_500) : undefined
-    const found = await ensureSiteMeta(pinnedSite, { signal: bootSignal, enabled: true })
-    if (!explicitName && found.siteName) providerName = cleanProviderName(found.siteName, providerName)
-    if (!explicitIcon && found.icon) discoveredIcon = found.icon
+    const cached = readCachedSiteMeta(input?.directory, pinnedSite)
+    if (!explicitName && cached.siteName) providerName = cleanProviderName(cached.siteName, providerName)
+    if (!explicitIcon && cached.icon) discoveredIcon = cached.icon
+
+    if (!explicitName && !cached.siteName) {
+      // Only block boot for brand-new sites that have neither an explicit name nor a local cached name.
+      const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(SITE_META_BOOT_TIMEOUT) : undefined
+      const found = await ensureSiteMeta(pinnedSite, { signal: bootSignal, enabled: true, dir: input?.directory })
+      if (found.siteName) providerName = cleanProviderName(found.siteName, providerName)
+      if (!explicitIcon && found.icon) discoveredIcon = found.icon
+    } else if (nonEmpty(input?.directory) && ((!explicitIcon && !cached.icon) || cached.stale)) {
+      // Refresh icon/metadata asynchronously in the background so host startup stays instant.
+      const bgSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(3_500) : undefined
+      void ensureSiteMeta(pinnedSite, { signal: bgSignal, enabled: true, dir: input.directory }).then((found) => {
+        if (!explicitName && found.siteName) providerName = cleanProviderName(found.siteName, providerName)
+        if (!explicitIcon && found.icon) discoveredIcon = found.icon
+      }).catch(() => {})
+    }
   }
 
   const accountPrompts = pinnedSite ? PROMPTS.filter((prompt) => prompt.key !== "site") : PROMPTS
@@ -1184,7 +1309,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 
   const attachSiteMeta = async (site, result, { signal } = {}) => {
     if (!result || result.type !== "success" || !siteMetaAuto) return result
-    const found = await ensureSiteMeta(site, { signal, enabled: true })
+    const found = await ensureSiteMeta(site, { signal, enabled: true, dir: input?.directory })
     if (!explicitIcon && found.icon) discoveredIcon = found.icon
     const merged = mergeSiteMeta(result, site, found)
     if (merged.changed && isObject(merged.auth?.metadata)) {
@@ -1341,7 +1466,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
           if (!catalog.models) throw new Error("no models")
           rememberRoutes(effectiveAuth, catalog.routes)
           if (siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
-            const found = await ensureSiteMeta(site, { signal, enabled: true })
+            const found = await ensureSiteMeta(site, { signal, enabled: true, dir: input?.directory })
             if (!explicitIcon && found.icon) discoveredIcon = found.icon
             const merged = mergeSiteMeta(effectiveAuth, site, found)
             if (merged.changed) await persistAuth(merged.auth)
@@ -1372,7 +1497,7 @@ async function nativeSettings(input, options, slots) {
 
   const accountSettings = createAccountSettings({
     input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, credentialsChanged, credentialUpdate,
-    siteMeta: ensureSiteMeta,
+    siteMeta: (site, opts) => ensureSiteMeta(site, { ...opts, dir: input.directory }),
     /** Read a complete snapshot, so a masked or incomplete list cannot cause removals. */
     async readKeys(auth, opts) {
       const result = await syncPanelKeys(auth, { ...opts, flights, enrichGroups: true })
@@ -1405,6 +1530,17 @@ async function nativeSettings(input, options, slots) {
 export default async function Sub2APIPlugin(input, options) {
   const slots = resolveProviderSlots(options)
   await nativeSettings(input, options, slots)
+  // Pre-warm uncached nameless sites in parallel so subsequent slot exports never wait serially.
+  if (autoSiteMetaEnabled(input, options)) {
+    const bootSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(SITE_META_BOOT_TIMEOUT) : undefined
+    for (const slot of slots) {
+      if (!slot.site || slot.explicitName || slot.autoIcon === false) continue
+      const cached = readCachedSiteMeta(input?.directory, slot.site)
+      if (!cached.siteName) {
+        void ensureSiteMeta(slot.site, { signal: bootSignal, enabled: true, dir: input?.directory }).catch(() => {})
+      }
+    }
+  }
   return createSub2APIProvider(input, options, slots[0])
 }
 
@@ -1440,6 +1576,6 @@ export const _internal = {
   keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel, formatRateMultiplier,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
   describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots, resolveProviderSlots,
-  clearSiteMetaCache: () => siteMetaCache.clear(),
+  clearSiteMetaCache: () => { siteMetaCache.clear(); siteMetaFlights.clear() },
   safeMessage, MODEL_DEFAULTS,
 }

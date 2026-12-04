@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as pluginModule from '../index.mjs';
 import { _internal as pluginInternals } from '../index.mjs';
 import {
@@ -252,6 +255,84 @@ test('authorize and provider.models auto-fetch site icon and display site name i
     assert.equal(offRes.metadata.siteName, undefined);
     assert.equal(hooksOff.auth.icon, undefined);
     assert.equal(q.calls.length - beforeOff, 2);
+  } finally {
+    q.restore();
+  }
+});
+
+test('boot uses local disk/auth cache without blocking network fetches and refreshes icons in background', async (t) => {
+  pluginInternals.clearSiteMetaCache();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sub2api-meta-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const cachedIcon = `data:image/png;base64,${Buffer.from(PNG_BYTES).toString('base64')}`;
+  // Seed plugin-auth.json as if the user already logged in before a plugin update / host restart
+  fs.writeFileSync(path.join(dir, 'plugin-auth.json'), JSON.stringify({
+    'sub2api-cached': {
+      type: 'api',
+      key: KEY_OPENAI,
+      metadata: {
+        site: 'https://cached-relay.example.test',
+        siteName: 'Cached Relay',
+        siteIcon: cachedIcon,
+      },
+    },
+  }));
+
+  let slowResolved = false;
+  const q = mockFetch(async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === 'https://slow-named.example.test/api/v1/settings/public') {
+      await new Promise((r) => setTimeout(r, 120));
+      slowResolved = true;
+      return envelope({ site_name: 'Slow Named', site_logo: '/logo.png' });
+    }
+    if (url === 'https://slow-named.example.test/logo.png') {
+      return new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    throw new Error(`unexpected boot fetch: ${url}`);
+  });
+
+  try {
+    const options = {
+      sites: [
+        { id: 'cached', site: 'https://cached-relay.example.test' },
+        { id: 'slow', name: 'Fast Named Site', site: 'https://slow-named.example.test' },
+      ],
+    };
+    const input = { magpie: {}, directory: dir };
+    const started = Date.now();
+    const slot0 = await pluginModule.default(input, options);
+    const slot1 = await pluginModule.Sub2APISite1(input, options);
+    const elapsed = Date.now() - started;
+
+    // Neither cached site nor named site blocked plugin load
+    assert.ok(elapsed < 100, `expected non-blocking boot, took ${elapsed}ms`);
+    assert.equal(slowResolved, false);
+
+    const cfg = { provider: {} };
+    slot0.config(cfg);
+    slot1.config(cfg);
+    assert.equal(cfg.provider['sub2api-cached'].name, 'Cached Relay');
+    assert.equal(slot0.auth.icon, cachedIcon);
+    assert.equal(cfg.provider['sub2api-slow'].name, 'Fast Named Site');
+
+    // Wait briefly for background icon refresh to settle and persist to sub2api-site-meta.json
+    await new Promise((r) => setTimeout(r, 180));
+    assert.equal(slowResolved, true);
+    assert.equal(slot1.auth.icon, cachedIcon);
+    const diskCache = JSON.parse(fs.readFileSync(path.join(dir, 'sub2api-site-meta.json'), 'utf8'));
+    assert.equal(diskCache['https://slow-named.example.test'].siteName, 'Slow Named');
+    assert.equal(diskCache['https://slow-named.example.test'].icon, cachedIcon);
+
+    // After clearing in-memory cache (simulating Bun host restart), disk cache serves both sites with 0 network calls
+    pluginInternals.clearSiteMetaCache();
+    const callsBeforeRestart = q.calls.length;
+    const restarted0 = await pluginModule.default(input, options);
+    const restarted1 = await pluginModule.Sub2APISite1(input, options);
+    assert.equal(restarted0.auth.icon, cachedIcon);
+    assert.equal(restarted1.auth.icon, cachedIcon);
+    assert.equal(q.calls.length, callsBeforeRestart);
   } finally {
     q.restore();
   }
