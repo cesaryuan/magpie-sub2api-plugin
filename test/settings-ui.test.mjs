@@ -5,12 +5,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as pluginModule from '../index.mjs';
+import { createNativeSettings } from '../native-settings.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function loadUiHelpers() {
   const code = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
-  const sandbox = { URL, Set, JSON, String, Array, Object, Math, RegExp, setTimeout };
+  const sandbox = { URL, URLSearchParams, Set, Map, JSON, String, Number, Boolean, Array, Object, Math, RegExp, Date, setTimeout };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(code, sandbox, { filename: 'ui/app.js' });
   return sandbox.__sub2apiSettingsHelpers;
@@ -23,6 +24,9 @@ test('package.json declares valid Magpie page, settings panel, provider action, 
   assert.equal(pkg.magpie.page.icon, 'ui/icon.svg');
   assert.ok(fs.existsSync(path.join(ROOT, pkg.magpie.page.file)));
   assert.ok(fs.existsSync(path.join(ROOT, pkg.magpie.page.icon)));
+  assert.ok(fs.existsSync(path.join(ROOT, 'ui', 'bridge-shim.js')));
+  assert.equal(fs.existsSync(path.join(ROOT, 'ui', 'native-settings.html')), false);
+  assert.equal(fs.existsSync(path.join(ROOT, 'ui', 'native-settings.js')), false);
   assert.equal(path.dirname(pkg.magpie.page.icon), path.dirname(pkg.magpie.page.file));
 
   assert.equal(pkg.magpie.panels[0].slot, 'settings');
@@ -32,11 +36,16 @@ test('package.json declares valid Magpie page, settings panel, provider action, 
   assert.deepEqual(pkg.magpie.permissions, ['providers:list']);
 });
 
-test('ui/settings.html complies with Magpie sandbox CSP (no inline scripts, handlers, or external assets)', () => {
+test('ui/settings.html complies with Magpie sandbox CSP and unified single-page structure', () => {
   const html = fs.readFileSync(path.join(ROOT, 'ui', 'settings.html'), 'utf8');
   assert.ok(html.includes('<script src="_magpie/bridge.js"></script>'));
   assert.ok(html.includes('<script src="app.js"></script>'));
   assert.ok(html.includes('<link rel="stylesheet" href="style.css">'));
+  assert.ok(html.includes('<dialog id="confirmation"'));
+  // No top-level global Save button or detached "Manage providers" entry banner
+  assert.equal(html.includes('id="btn-save"'), false);
+  assert.equal(html.includes('id="btn-native-sync"'), false);
+  assert.equal(html.includes('id="btn-reset"'), false);
   assert.ok(fs.existsSync(path.join(ROOT, 'ui', 'app.js')));
   assert.ok(fs.existsSync(path.join(ROOT, 'ui', 'style.css')));
 
@@ -49,9 +58,16 @@ test('ui/settings.html complies with Magpie sandbox CSP (no inline scripts, hand
   }
   assert.equal(/\bon[a-z]+\s*=/i.test(html), false);
   assert.equal(/https?:\/\//i.test(html), false);
+
+  // Removed legacy checkboxes do not appear in UI code
+  const appCode = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  assert.equal(appCode.includes('reuseLbl'), false);
+  assert.equal(appCode.includes('autoLbl'), false);
+  assert.equal(appCode.includes('复用默认'), false);
+  assert.equal(appCode.includes('管理供应商'), false);
 });
 
-test('ui/app.js helpers align provider IDs with index.mjs and round-trip options cleanly', () => {
+test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {
   const ui = loadUiHelpers();
   const { resolveProviderSlots } = pluginModule._internal;
 
@@ -66,9 +82,10 @@ test('ui/app.js helpers align provider IDs with index.mjs and round-trip options
   };
   const rows = ui.optionsToRows(legacy);
   assert.equal(rows.length, 3);
-  assert.equal(rows[0].reuseDefault, true);
+  assert.equal(rows[0].id, 'sub2api');
   assert.equal(rows[0].name, 'RelayCore');
   assert.equal(rows[2].autoIcon, false);
+  assert.equal(ui.isRowDirty(rows[0]), false);
 
   const saved = structuredClone(ui.rowsToOptions(rows));
   assert.deepEqual(saved, {
@@ -84,6 +101,17 @@ test('ui/app.js helpers align provider IDs with index.mjs and round-trip options
   const runtimeIds = resolveProviderSlots(saved).map((s) => s.id);
   assert.deepEqual(uiIds, runtimeIds);
   assert.deepEqual(uiIds, ['sub2api', 'sub2api-codekey', 'sub2api-wishtoapp']);
+
+  // Per-card dirty detection and isolated commit: editing row 0 and row 1, then saving only row 0
+  rows[0].name = 'RelayCore Pro';
+  rows[1].site = 'https://unfinished-edit.example.com';
+  assert.equal(ui.isRowDirty(rows[0]), true);
+  assert.equal(ui.isRowDirty(rows[1]), true);
+  assert.equal(ui.isRowDirty(rows[2]), false);
+
+  const committed = structuredClone(ui.rowsToOptions(ui.buildCommitRows(rows, rows[0]._key)));
+  assert.equal(committed.sites[0].name, 'RelayCore Pro');
+  assert.equal(committed.sites[1].site, 'https://codekey.ai');
 
   // Empty list resets cleanly to {}
   assert.deepEqual(structuredClone(ui.rowsToOptions([])), {});
@@ -105,4 +133,31 @@ test('ui/app.js helpers align provider IDs with index.mjs and round-trip options
   assert.equal(badCheck.errors[2].site, 'bad-url');
   assert.equal(badCheck.errors[3].icon, 'bad-icon');
   assert.deepEqual(badCheck.errors[4], {});
+});
+
+test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {
+  const server = createNativeSettings({
+    key: 'a'.repeat(64),
+    expires: Date.now() + 60_000,
+    list: () => ({ sites: [], accounts: [] }),
+    prepare: () => { throw new Error('unused'); },
+    apply: () => {},
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  for (const [route, expectedType, expectedSnippet] of [
+    ['/', 'text/html', '<script src="_magpie/bridge.js"></script>'],
+    ['/_magpie/bridge.js', 'text/javascript', 'isServiceOrigin'],
+    ['/app.js', 'text/javascript', '__sub2apiSettingsHelpers'],
+    ['/style.css', 'text/css', '.site-card'],
+  ]) {
+    const res = await fetch(base + route);
+    assert.equal(res.status, 200, `GET ${route}`);
+    assert.match(res.headers.get('content-type') || '', new RegExp(expectedType));
+    assert.equal(res.headers.get('access-control-allow-origin'), 'null');
+    const body = await res.text();
+    assert.ok(body.includes(expectedSnippet), `${route} should include ${expectedSnippet}`);
+  }
 });

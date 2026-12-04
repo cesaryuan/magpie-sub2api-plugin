@@ -5,10 +5,13 @@ import { ApiError } from "./internal.mjs"
 
 const PLAN_TTL = 120_000
 const ASSETS = new Map([
-  ["/", ["ui/native-settings.html", "text/html; charset=utf-8"]],
-  ["/index.html", ["ui/native-settings.html", "text/html; charset=utf-8"]],
-  ["/native-settings.js", ["ui/native-settings.js", "text/javascript; charset=utf-8"]],
+  ["/", ["ui/settings.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["ui/settings.html", "text/html; charset=utf-8"]],
+  ["/settings.html", ["ui/settings.html", "text/html; charset=utf-8"]],
+  ["/_magpie/bridge.js", ["ui/bridge-shim.js", "text/javascript; charset=utf-8"]],
+  ["/app.js", ["ui/app.js", "text/javascript; charset=utf-8"]],
   ["/style.css", ["ui/style.css", "text/css; charset=utf-8"]],
+  ["/icon.svg", ["ui/icon.svg", "image/svg+xml; charset=utf-8"]],
 ])
 
 /** Compare the per-installation capability without leaking it or accepting partial matches. */
@@ -50,7 +53,7 @@ export function createNativeSettings({ key, expires, list, prepare, apply, appli
     response.setHeader("Referrer-Policy", "no-referrer")
     response.setHeader("X-Content-Type-Options", "nosniff")
     const loopback = `http://127.0.0.1:${request.socket.localPort}`
-    response.setHeader("Content-Security-Policy", `sandbox allow-scripts; default-src 'none'; script-src 'self' ${loopback}; style-src 'self' ${loopback} 'unsafe-inline'; connect-src 'self' ${loopback}; base-uri 'none'; form-action 'none'`)
+    response.setHeader("Content-Security-Policy", `sandbox allow-scripts; default-src 'none'; script-src 'self' ${loopback}; style-src 'self' ${loopback} 'unsafe-inline'; img-src 'self' ${loopback} data:; connect-src 'self' ${loopback}; base-uri 'none'; form-action 'none'`)
     const asset = ASSETS.get(route)
     if (request.method === "GET" && asset) {
       try {

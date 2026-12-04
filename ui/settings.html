@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sub2API Sites</title>
+  <title>Sub2API 站点</title>
   <link rel="stylesheet" href="style.css">
   <script src="_magpie/bridge.js"></script>
 </head>
@@ -11,41 +11,61 @@
   <main class="shell">
     <header class="head">
       <div class="head-text">
-        <h1 id="page-title">Sub2API 站点设置</h1>
-        <p id="page-subtitle">将多个 Sub2API 中转站配置为独立供应商，各自拥有名称、图标、模型列表与路由。</p>
+        <h1 id="page-title">Sub2API 站点</h1>
+        <p id="page-subtitle">配置中转站、登录账号，并选择在 Magpie 中使用的供应商模式。</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn" id="btn-add">+ 添加站点</button>
-        <button type="button" class="btn btn-primary" id="btn-save" disabled>保存配置</button>
+        <button type="button" class="btn btn-primary" id="btn-add">添加站点</button>
       </div>
     </header>
 
     <div id="notice" class="notice" role="status" aria-live="polite"></div>
 
-    <section class="native-entry" aria-labelledby="native-sync-title">
-      <div>
-        <h2 id="native-sync-title">账号与供应商</h2>
-        <p id="native-sync-hint" class="field-hint">登录账号，添加插件供应商或原生供应商，也可切换现有模式。</p>
-      </div>
-      <button type="button" id="btn-native-sync" class="btn" disabled>管理供应商</button>
-    </section>
-
     <section id="sites-list" class="sites-list" aria-label="Sub2API sites"></section>
+
+    <button type="button" id="btn-add-bottom" class="add-row" hidden>+ 添加新站点</button>
+
+    <section id="unmatched-section" class="unmatched-section" aria-labelledby="unmatched-title" hidden>
+      <div class="section-head">
+        <div class="section-head-text">
+          <h2 id="unmatched-title">其他已登录账号</h2>
+          <p id="unmatched-hint" class="field-hint">这些账号尚未对应上方站点列表，可在此直接切换模式或同步 Key。</p>
+        </div>
+        <button type="button" id="btn-other-signin" class="btn btn-subtle">登录其他站点</button>
+      </div>
+      <div id="unmatched-list" class="unmatched-list"></div>
+    </section>
 
     <footer class="foot">
       <div class="foot-left">
         <span id="count-info" class="field-hint"></span>
-        <span id="dirty-pill" class="dirty-pill">有未保存的修改</span>
+        <button type="button" id="btn-connect-service" class="link-btn" hidden>连接账号服务</button>
       </div>
       <div class="foot-right">
-        <button type="button" class="btn btn-ghost" id="btn-json">查看 JSON</button>
-        <button type="button" class="btn btn-ghost btn-danger" id="btn-reset">恢复默认</button>
+        <button type="button" class="link-btn" id="btn-json">查看 JSON</button>
       </div>
     </footer>
 
     <section id="json-box" class="json-box" hidden>
       <pre id="json-preview"></pre>
     </section>
+
+    <dialog id="confirmation" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-summary">
+      <div class="dialog-head">
+        <h2 id="confirm-title">确认供应商变更</h2>
+        <p id="confirm-summary" class="field-hint"></p>
+      </div>
+      <div id="changes" class="change-groups"></div>
+      <section id="affected" class="affected-box" hidden>
+        <h3 id="affected-title">仍引用旧供应商</h3>
+        <p id="affected-hint" class="field-hint">切换后请重新选择这些配置使用的模型。</p>
+        <ul id="affected-list"></ul>
+      </section>
+      <div class="dialog-actions">
+        <button type="button" id="confirm-cancel" class="btn" autofocus>取消</button>
+        <button type="button" id="confirm-apply" class="btn btn-primary">确认应用</button>
+      </div>
+    </dialog>
   </main>
   <script src="app.js"></script>
 </body>
