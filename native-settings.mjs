@@ -97,8 +97,11 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
       const now = Date.now()
       for (const [id, entry] of plans) if (entry.expires <= now) plans.delete(id)
       if (route === "/api/preview") {
-        if (typeof input?.account !== "string" || !["plugin", "site", "group"].includes(input.mode)) {
+        if (typeof input?.account !== "string" || !["plugin", "site", "group", "delete"].includes(input.mode)) {
           throw new Error("请选择账号和供应商模式")
+        }
+        if (input.mode === "delete" && !input.account) {
+          throw new Error("请选择要删除的账号")
         }
         const plan = await prepare(input)
         const id = randomUUID()
@@ -110,6 +113,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
         return json(200, {
           id, changes: plan.changes, references: plan.references, account: plan.account,
           label: plan.label, saveSession: plan.saveSession,
+          ...(plan.removeAccount ? { removeAccount: true } : {}),
         })
       }
       if (route === "/api/apply") {
@@ -117,7 +121,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, prepare
         if (!entry) return json(409, { error: "预览已过期，请重新预览" })
         plans.delete(input.id)
         await apply(entry.plan)
-        applied?.(entry.plan.changes)
+        applied?.(entry.plan.changes, entry.plan)
         return json(200, { changes: entry.plan.changes })
       }
       return json(405, { error: "请求方式不受支持" })

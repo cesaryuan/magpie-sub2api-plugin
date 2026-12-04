@@ -92,15 +92,24 @@
       actionSwitchTip: "预览并切换该账号在 Magpie 中的供应商模式",
       actionSync: "同步 Key",
       actionSyncTip: "从站点重新拉取最新 API Key 与分组，对比并同步到当前供应商",
+      actionDeleteAccount: "删除账号",
+      actionDeleteAccountTip: "移除该站点账号及其关联的 Magpie 供应商（不影响站点上的账号和 API Key）",
       actionLoginPreview: "登录并预览",
       planning: "正在读取站点 Key 并计算变更…",
+      planningDelete: "正在检查该账号关联的供应商配置…",
       applying: "正在应用变更…",
+      deletingAccount: "正在删除账号…",
       unchanged: "当前供应商已是最新状态，无需修改。",
       applySuccess: "变更已应用，可在 Magpie 供应商页面查看。",
+      deleteAccountSuccess: "已删除站点账号。",
       unmatchedTitle: "其他已登录账号",
       unmatchedHint: "未归属上方站点列表的账号，可直接切换模式或同步 Key。",
       confirmTitle: "确认供应商变更",
       confirmApply: "确认应用",
+      confirmDeleteAccountTitle: "确认删除账号",
+      confirmDeleteAccountApply: "确认删除",
+      confirmDeleteAccountNote: "将移除本地保存的登录会话，不会影响 Sub2API 站点上的账号和 API Key。",
+      confirmDeleteAccountNoProviders: "当前无关联供应商卡片，仅清除本地登录记录。",
       confirmDeleteHint: "删除卡片会移除该卡片的模型选择与路由设置，历史用量记录会保留。",
       confirmSaveSession: "同时保存本次登录，便于之后同步 Key 或切换模式。",
       changeCreated: "新增",
@@ -111,6 +120,7 @@
       changeAccountRemoved: "移除此账号（保留共享卡片）",
       affectedTitle: "以下配置仍引用旧供应商",
       affectedHint: "切换后请重新为这些配置选择模型。",
+      affectedHintDelete: "删除后请重新为这些配置选择模型。",
       refAgent: "Agent",
       refGroup: "路由组",
       refProvider: "供应商",
@@ -345,15 +355,24 @@
       actionSwitchTip: "Preview and switch this account's provider mode in Magpie",
       actionSync: "Sync keys",
       actionSyncTip: "Fetch the latest API keys and groups from the site and sync changes into Magpie",
+      actionDeleteAccount: "Remove",
+      actionDeleteAccountTip: "Remove this account and its Magpie providers (does not affect the remote account or API keys)",
       actionLoginPreview: "Sign in & preview",
       planning: "Reading keys and preparing preview…",
+      planningDelete: "Checking linked providers…",
       applying: "Applying changes…",
+      deletingAccount: "Removing account…",
       unchanged: "Your providers are already up to date.",
       applySuccess: "Changes applied. View results in Providers.",
+      deleteAccountSuccess: "Account removed.",
       unmatchedTitle: "Other signed-in accounts",
       unmatchedHint: "Accounts not linked to a site row above.",
       confirmTitle: "Review provider changes",
       confirmApply: "Apply changes",
+      confirmDeleteAccountTitle: "Remove account",
+      confirmDeleteAccountApply: "Remove account",
+      confirmDeleteAccountNote: "Removes the saved local session without affecting your remote Sub2API account or API keys.",
+      confirmDeleteAccountNoProviders: "No linked provider cards remain; only the local login record will be removed.",
       confirmDeleteHint: "Removing a card clears its model picks and routing rules. Usage history is preserved.",
       confirmSaveSession: "This sign-in will be saved for future syncs and mode switches.",
       changeCreated: "Add",
@@ -364,6 +383,7 @@
       changeAccountRemoved: "Remove this account (keep shared card)",
       affectedTitle: "Still referencing old providers",
       affectedHint: "Choose new models for these configurations after switching.",
+      affectedHintDelete: "Choose new models for these configurations after removal.",
       refAgent: "Agent",
       refGroup: "Routing group",
       refProvider: "Provider",
@@ -1623,7 +1643,7 @@
   async function runPreview(payload, { clearSecretsFrom = null } = {}) {
     const dict = t();
     globalBusy = true;
-    setNotice("info", dict.planning);
+    setNotice("info", payload?.mode === "delete" ? dict.planningDelete : dict.planning);
     render();
     try {
       const plan = await serviceRequest("preview", payload);
@@ -1631,7 +1651,7 @@
         clearSecretsFrom.password = "";
         clearSecretsFrom.token = "";
       }
-      const hasChanges = plan.saveSession || CHANGE_ACTIONS.some((a) => plan.changes?.[a]?.length);
+      const hasChanges = Boolean(plan.removeAccount) || plan.saveSession || CHANGE_ACTIONS.some((a) => plan.changes?.[a]?.length);
       if (!hasChanges) {
         setNotice("ok", dict.unchanged);
         return;
@@ -1652,21 +1672,35 @@
   async function applyPendingPlan() {
     if (!pendingPlan || applyingPlan) return;
     const dict = t();
+    const isDelete = Boolean(pendingPlan.removeAccount);
+    const appliedAccount = pendingPlan.account;
     applyingPlan = true;
     el.confirmApply.disabled = true;
     el.confirmCancel.disabled = true;
-    el.confirmApply.textContent = dict.applying;
+    el.confirmApply.textContent = isDelete ? dict.deletingAccount : dict.applying;
     try {
       await serviceRequest("apply", { id: pendingPlan.id });
-      const appliedAccount = pendingPlan.account;
       el.dialog.close();
       pendingPlan = null;
       openSignInKey = "";
-      setNotice("ok", dict.applySuccess);
+      if (isDelete) {
+        accountDrafts.delete(appliedAccount);
+        setNotice("ok", dict.deleteAccountSuccess);
+      } else {
+        setNotice("ok", dict.applySuccess);
+      }
       await Promise.all([refreshActiveProviders(), loadServiceAccounts({ retries: 4 })]);
-      const fresh = accounts.find((a) => a.id === appliedAccount);
-      if (fresh) {
-        accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false });
+      if (isDelete) {
+        setTimeout(() => {
+          if (window.magpie?.visible !== false) {
+            refreshActiveProviders().then(() => render());
+          }
+        }, 1500);
+      } else {
+        const fresh = accounts.find((a) => a.id === appliedAccount);
+        if (fresh) {
+          accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false });
+        }
       }
     } catch (err) {
       el.dialog.close();
@@ -1676,6 +1710,7 @@
       applyingPlan = false;
       el.confirmApply.disabled = false;
       el.confirmCancel.disabled = false;
+      el.confirmApply.className = "btn btn-primary";
       el.confirmApply.textContent = t().confirmApply;
       render();
       reportSizeLater();
@@ -1684,14 +1719,26 @@
 
   function renderConfirmDialog(plan) {
     const dict = t();
-    el.confirmTitle.textContent = dict.confirmTitle;
+    const isDelete = Boolean(plan.removeAccount);
+    el.confirmTitle.textContent = isDelete ? dict.confirmDeleteAccountTitle : dict.confirmTitle;
     el.confirmCancel.textContent = dict.cancel;
-    el.confirmApply.textContent = applyingPlan ? dict.applying : dict.confirmApply;
-    const summaryParts = [
-      plan.label,
-      plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
-      plan.saveSession ? dict.confirmSaveSession : "",
-    ].filter(Boolean);
+    el.confirmApply.className = isDelete ? "btn btn-danger-solid" : "btn btn-primary";
+    el.confirmApply.textContent = isDelete
+      ? (applyingPlan ? dict.deletingAccount : dict.confirmDeleteAccountApply)
+      : (applyingPlan ? dict.applying : dict.confirmApply);
+    const summaryParts = isDelete
+      ? [
+          plan.label,
+          dict.confirmDeleteAccountNote,
+          plan.changes?.deleted?.length
+            ? dict.confirmDeleteHint
+            : (!plan.changes?.updated?.length ? dict.confirmDeleteAccountNoProviders : ""),
+        ].filter(Boolean)
+      : [
+          plan.label,
+          plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
+          plan.saveSession ? dict.confirmSaveSession : "",
+        ].filter(Boolean);
     el.confirmSummary.textContent = summaryParts.join(" ");
 
     el.changes.replaceChildren();
@@ -1732,11 +1779,12 @@
       group.append(h, ul);
       el.changes.append(group);
     }
+    el.changes.hidden = el.changes.childElementCount === 0;
 
     const refs = plan.references || [];
     el.affected.hidden = !refs.length;
     el.affectedTitle.textContent = dict.affectedTitle;
-    el.affectedHint.textContent = dict.affectedHint;
+    el.affectedHint.textContent = isDelete ? dict.affectedHintDelete : dict.affectedHint;
     const refKind = { agent: dict.refAgent, group: dict.refGroup, provider: dict.refProvider };
     el.affectedList.replaceChildren(...refs.map((ref) => {
       const li = document.createElement("li");
@@ -1867,6 +1915,19 @@
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
     const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict);
     const busy = globalBusy || Boolean(savingKey);
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn btn-sm btn-ghost btn-danger";
+    deleteBtn.textContent = dict.actionDeleteAccount;
+    deleteBtn.dataset.tip = dict.actionDeleteAccountTip;
+    deleteBtn.title = dict.actionDeleteAccountTip;
+    deleteBtn.disabled = busy;
+    deleteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      runPreview({ account: acc.id, mode: "delete" });
+    });
+    controls.append(deleteBtn);
 
     const box = document.createElement("div");
     box.className = "account-row";

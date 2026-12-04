@@ -889,6 +889,10 @@ body {
   flex-wrap: wrap;
 }
 
+.account-row .inline-account-bar {
+  flex-wrap: wrap;
+}
+
 .account-meta-row {
   display: flex;
   align-items: center;
@@ -1145,6 +1149,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.change-groups[hidden] {
+  display: none;
 }
 
 .change-group {

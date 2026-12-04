@@ -370,7 +370,11 @@ function nativeRecords(data, site, identity, {
     }
 
     if (!found) continue
-    if (verify && (seenMatchedIds.has(found.matchedId) || !belongsToSite(provider, site))) {
+    if (!belongsToSite(provider, site)) {
+      if (verify) throw new Error(`原生供应商 ${found.matchedId} 的地址或标识已变更，请检查 Magpie 中的配置`)
+      continue
+    }
+    if (verify && seenMatchedIds.has(found.matchedId)) {
       throw new Error(`原生供应商 ${found.matchedId} 的地址或标识已变更，请检查 Magpie 中的配置`)
     }
     seenProviders.add(provider)
@@ -394,7 +398,7 @@ export function planNativeProviders({
     ? nativeConfig
     : resolveNativeConfig(nativeConfig?.global, nativeConfig?.site)
   const { baseId, legacySiteId, legacyGroupPrefix, records } = nativeRecords(data, site, identity, {
-    verify: true, slotId, slotPinned, knownCards, otherKnownIds, keys,
+    verify: mode !== "delete", slotId, slotPinned, knownCards, otherKnownIds, keys,
   })
 
   const changes = { created: [], updated: [], deleted: [] }

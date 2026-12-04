@@ -70,6 +70,9 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.equal(appCode.includes('管理供应商'), false);
   assert.ok(appCode.includes('btn.dataset.tip = item.tip'));
   assert.ok(appCode.includes('for (const acc of siteAccounts)'));
+  assert.ok(appCode.includes('mode: "delete"'));
+  assert.ok(appCode.includes('removeAccount'));
+  assert.ok(appCode.includes('confirmDeleteAccountTitle'));
 });
 
 test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtiness, and isolate single-card commits', () => {

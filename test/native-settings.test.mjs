@@ -422,3 +422,302 @@ test("custom nameTemplate formats group and site cards, cleans empty vars, respe
   assert.equal(merged.length, 1)
   assert.equal(merged[0].name, "[My-Relay] - alice@example.test")
 })
+
+test("deleting a native account removes its session and cards offline, preserves other/repurposed cards, and rolls back on failure", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const acctHash = (site, email) => createHash("sha256").update(JSON.stringify([site, email.toLowerCase()])).digest("hex").slice(0, 24)
+  const { configDir, file } = fixture(t)
+  const site = "https://relay-del.example.test"
+  const alice = "alice@example.test"
+  const bob = "bob@example.test"
+  const aliceId = acctHash(site, alice)
+  const bobId = acctHash(site, bob)
+
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const aliceAuth = {
+    type: "api",
+    key: "",
+    metadata: {
+      site,
+      loginEmail: alice,
+      siteName: "RelayDel",
+      accessToken: "jwt-alice-secret",
+      refreshToken: "rt-alice-secret",
+      sub2apiMode: "group",
+      sub2apiSlot: "sub2api-del",
+      nativeCards: { groups: { "group:1": "sub2api-del-1", "group:9": "repurposed-card" } },
+    },
+  }
+  const bobAuth = {
+    type: "api",
+    key: "",
+    metadata: {
+      site,
+      loginEmail: bob,
+      siteName: "RelayDel",
+      accessToken: "jwt-bob-secret",
+      sub2apiMode: "group",
+      sub2apiSlot: "sub2api-del",
+      nativeCards: { groups: { "group:2": "sub2api-del-2" } },
+    },
+  }
+  const initialAuths = {
+    [`native-sub2api-session#${aliceId}`]: aliceAuth,
+    [`native-sub2api-session#${bobId}`]: bobAuth,
+  }
+  fs.writeFileSync(authFile, JSON.stringify(initialAuths))
+
+  const aliceCard = {
+    id: "sub2api-del-1",
+    name: "RelayDel · G1",
+    website: site,
+    baseAPI: "anthropic",
+    anthropic: site,
+    balanceURL: `${site}/v1/usage`,
+    key: "sk-alice-secret",
+  }
+  const bobCard = {
+    id: "sub2api-del-2",
+    name: "RelayDel · G2",
+    website: site,
+    baseAPI: "anthropic",
+    anthropic: site,
+    balanceURL: `${site}/v1/usage`,
+    key: "sk-bob-secret",
+  }
+  const repurposedCard = {
+    id: "repurposed-card",
+    name: "Repurposed Foreign Card",
+    website: "https://foreign.example.test",
+    baseAPI: "responses",
+    responses: "https://foreign.example.test/v1",
+    key: "sk-foreign-secret",
+  }
+  const unrelatedCard = { id: "unrelated", key: "sk-unrelated", chat: "https://other.example/v1" }
+  const initialProviders = {
+    providers: [aliceCard, bobCard, repurposedCard, unrelatedCard],
+    order: ["sub2api-del-1", "sub2api-del-2", "repurposed-card", "unrelated"],
+    groups: [{ id: "g-route", name: "Main Route", members: ["sub2api-del-1/claude-sonnet"] }],
+  }
+  fs.writeFileSync(file, JSON.stringify(initialProviders))
+  fs.writeFileSync(path.join(configDir, "applied.json"), JSON.stringify({
+    coder: { fields: { model: "magpie/sub2api-del-1/claude-sonnet" } },
+  }))
+
+  let failRemove = false
+  let appliedPlan = null
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            if (failRemove) throw new Error("auth store locked")
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-del", name: "RelayDel", explicitName: true, site }],
+    async readKeys() { throw new Error("network should not be called on account delete") },
+    nativeProtocol(_auth, key) { return key.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(email, s, name) { return `${email} · ${name} · ${s}` },
+  })
+
+  const server = createNativeSettings({
+    key: ACCESS,
+    expires: Date.now() + 60_000,
+    ...settings,
+    applied(_changes, plan) { appliedPlan = plan },
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}/api/`
+
+  async function post(route, body) {
+    const res = await fetch(base + route, {
+      method: "POST",
+      headers: { Origin: "null", Authorization: "Bearer " + ACCESS },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, ...(await res.json()) }
+  }
+
+  // Empty account is rejected with 400
+  const bad = await post("preview", { account: "", mode: "delete" })
+  assert.equal(bad.status, 400)
+
+  // Preview works offline, matches only aliceCard (skips bobCard & repurposedCard), reports references, and leaks no secrets
+  const preview = await post("preview", { account: aliceId, mode: "delete" })
+  assert.equal(preview.status, 200)
+  assert.equal(preview.removeAccount, true)
+  assert.equal(preview.saveSession, false)
+  assert.equal(preview.account, aliceId)
+  assert.deepEqual(preview.changes.created, [])
+  assert.deepEqual(preview.changes.updated, [])
+  assert.deepEqual(preview.changes.deleted.map((c) => c.id), ["sub2api-del-1"])
+  assert.equal(preview.references.length, 2)
+  assert.ok(preview.references.some((r) => r.type === "agent" && r.name === "coder"))
+  assert.ok(preview.references.some((r) => r.type === "group" && r.name === "Main Route"))
+  const previewDump = JSON.stringify(preview)
+  assert.equal(previewDump.includes("sk-alice-secret"), false)
+  assert.equal(previewDump.includes("jwt-alice-secret"), false)
+  assert.equal(previewDump.includes("rt-alice-secret"), false)
+
+  // Concurrent edit invalidates preview on apply
+  fs.writeFileSync(file, JSON.stringify({ ...initialProviders, tag: "concurrent" }))
+  const staleApply = await post("apply", { id: preview.id })
+  assert.equal(staleApply.status, 400)
+  fs.writeFileSync(file, JSON.stringify(initialProviders))
+
+  // Rollback restores providers.json when client.auth.remove fails
+  failRemove = true
+  const rollbackPreview = await post("preview", { account: aliceId, mode: "delete" })
+  const failedApply = await post("apply", { id: rollbackPreview.id })
+  assert.equal(failedApply.status, 400)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), initialProviders)
+  assert.deepEqual(JSON.parse(fs.readFileSync(authFile, "utf8")), initialAuths)
+
+  // Successful delete removes Alice's session and native card, preserves Bob's, repurposed, and unrelated cards
+  failRemove = false
+  const okPreview = await post("preview", { account: aliceId, mode: "delete" })
+  const okApply = await post("apply", { id: okPreview.id })
+  assert.equal(okApply.status, 200)
+  assert.equal(appliedPlan?.removeAccount, true)
+  assert.equal((await post("apply", { id: okPreview.id })).status, 409)
+
+  const savedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(savedAuths[`native-sub2api-session#${aliceId}`], undefined)
+  assert.deepEqual(savedAuths[`native-sub2api-session#${bobId}`], bobAuth)
+
+  const savedProviders = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.deepEqual(savedProviders.providers.map((p) => p.id), ["sub2api-del-2", "repurposed-card", "unrelated"])
+  assert.deepEqual(savedProviders.order, ["sub2api-del-2", "repurposed-card", "unrelated"])
+  assert.equal(savedProviders.deleted.length, 1)
+  assert.equal(savedProviders.deleted[0].id, "sub2api-del-1")
+  assert.equal(settings.list().accounts.some((a) => a.id === aliceId), false)
+  assert.equal(settings.list().accounts.some((a) => a.id === bobId), true)
+})
+
+test("deleting a plugin-mode account updates shared slots and deletes exclusive slots", async (t) => {
+  const { configDir, file } = fixture(t)
+  const siteA = "https://site-a.example.test"
+  const siteB = "https://site-b.example.test"
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const entryA = { type: "api", key: "sk-a", metadata: { site: siteA, loginEmail: "a@example.test", siteName: "SiteA" } }
+  const entryB = { type: "api", key: "sk-b", metadata: { site: siteB, loginEmail: "b@example.test", siteName: "SiteB" } }
+  fs.writeFileSync(authFile, JSON.stringify({ sub2api: entryA, "sub2api#other": entryB }))
+  fs.writeFileSync(file, JSON.stringify({
+    providers: [{ id: "sub2api", name: "Sub2API", models: ["gpt-5"] }],
+    order: ["sub2api"],
+  }))
+  fs.writeFileSync(path.join(configDir, "applied.json"), JSON.stringify({
+    helper: { fields: { model: "sub2api/gpt-5" } },
+  }))
+
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api", name: "Sub2API", site: "" }],
+    async readKeys() { throw new Error("offline") },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(email, s) { return `${email} · ${s}` },
+  })
+
+  // 1. Delete first account on shared plugin slot -> accountOnly update, preserves card and other account
+  const accA = settings.list().accounts.find((a) => a.site === siteA)
+  const sharedPlan = await settings.prepare({ account: accA.id, mode: "delete" })
+  assert.equal(sharedPlan.removeAccount, true)
+  assert.deepEqual(sharedPlan.changes.updated.map(({ id, accountOnly }) => ({ id, accountOnly })), [{ id: "sub2api", accountOnly: true }])
+  assert.deepEqual(sharedPlan.changes.deleted, [])
+  await settings.apply(sharedPlan)
+
+  let savedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.equal(savedAuths.sub2api, undefined)
+  assert.deepEqual(savedAuths["sub2api#other"], entryB)
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).providers.length, 1)
+
+  // 2. Delete last remaining account on plugin slot -> deletes plugin card and records references & deleted history
+  const accB = settings.list().accounts.find((a) => a.site === siteB)
+  const lastPlan = await settings.prepare({ account: accB.id, mode: "delete" })
+  assert.deepEqual(lastPlan.changes.updated, [])
+  assert.deepEqual(lastPlan.changes.deleted.map(({ id, accountOnly }) => ({ id, accountOnly })), [{ id: "sub2api", accountOnly: false }])
+  assert.deepEqual(lastPlan.references, [{ type: "agent", name: "helper", models: ["sub2api/gpt-5"] }])
+  await settings.apply(lastPlan)
+
+  savedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  assert.deepEqual(savedAuths, {})
+  const finalProviders = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.deepEqual(finalProviders.providers, [])
+  assert.deepEqual(finalProviders.order, [])
+  assert.equal(finalProviders.deleted[0].id, "sub2api")
+})
+
+test("deleting an orphaned archived native account with no remaining cards skips providers.json writes", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const { configDir, file } = fixture(t)
+  const site = "https://orphan.example.test"
+  const email = "orphan@example.test"
+  const id = createHash("sha256").update(JSON.stringify([site, email])).digest("hex").slice(0, 24)
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const authKey = `native-sub2api-session#${id}`
+  fs.writeFileSync(authFile, JSON.stringify({
+    [authKey]: {
+      type: "api",
+      key: "",
+      metadata: { site, loginEmail: email, sub2apiMode: "site", sub2apiSlot: "sub2api-orphan" },
+    },
+  }))
+
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set() {},
+          async remove({ path: { id: removeId } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[removeId]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api", name: "Sub2API", site: "" }],
+    async readKeys() { throw new Error("offline") },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(e, s) { return `${e} · ${s}` },
+  })
+
+  const plan = await settings.prepare({ account: id, mode: "delete" })
+  assert.equal(plan.removeAccount, true)
+  assert.deepEqual(plan.changes, { created: [], updated: [], deleted: [] })
+  assert.deepEqual(plan.references, [])
+  await settings.apply(plan)
+
+  assert.equal(fs.existsSync(file), false)
+  assert.deepEqual(JSON.parse(fs.readFileSync(authFile, "utf8")), {})
+})

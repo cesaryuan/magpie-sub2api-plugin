@@ -1720,8 +1720,12 @@ async function nativeSettings(input, options, slots) {
     expires: lease.expires,
     ...accountSettings,
     /** Record the completed operation and its counts in the plugin log. */
-    applied({ created, updated, deleted }) {
-      log(`供应商设置已保存，新增 ${created.length} 个，更新 ${updated.length} 个，删除 ${deleted.length} 个`)
+    applied({ created, updated, deleted }, plan) {
+      if (plan?.removeAccount) {
+        log(`已删除站点账号，删除 ${deleted.length} 个供应商，更新 ${updated.length} 个供应商`)
+      } else {
+        log(`供应商设置已保存，新增 ${created.length} 个，更新 ${updated.length} 个，删除 ${deleted.length} 个`)
+      }
     },
   }, port, log)
 }

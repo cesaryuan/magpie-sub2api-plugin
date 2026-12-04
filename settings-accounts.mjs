@@ -123,6 +123,21 @@ export function createAccountSettings({
       slots.find((slot) => slot.site === site) || slots.find((slot) => !slot.site)
   }
 
+  /** Resolve the configured site slot plus a safe persisted slot ID even if the site row was removed. */
+  function effectiveSlotFor(site, auth, fallbackProvider = "") {
+    const rawSaved = meta(auth, "sub2apiSlot")
+    const savedSlotId = typeof rawSaved === "string" && rawSaved && !rawSaved.startsWith("native-sub2api-session")
+      ? rawSaved
+      : ""
+    const nonArchiveProvider = typeof fallbackProvider === "string" && fallbackProvider &&
+      !fallbackProvider.startsWith("native-sub2api-session") && !fallbackProvider.startsWith(ARCHIVE)
+      ? fallbackProvider
+      : ""
+    const slot = pickSlot(site, undefined, savedSlotId || nonArchiveProvider)
+    const effectiveSlotId = slot?.id || (savedSlotId && savedSlotId !== "sub2api" ? savedSlotId : "")
+    return { slot, effectiveSlotId }
+  }
+
   /** Return account labels, modes, and cached site names/icons for immediate UI rendering. */
   function list() {
     const found = state()
@@ -149,10 +164,10 @@ export function createAccountSettings({
       metaPending,
       accounts: [...found.accounts].map(([id, account]) => {
         const { site, email, entries } = account
-        const session = entries.find((entry) => entry.configured) || entries[0]
-        const slot = pickSlot(site, undefined, meta(session.auth, "sub2apiSlot") || session.provider)
+        const session = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+        const { slot, effectiveSlotId } = effectiveSlotFor(site, session.auth, session.archived ? "" : session.provider)
         const lookupOpts = {
-          slotId: slot?.id || "",
+          slotId: effectiveSlotId,
           slotPinned: Boolean(slot?.site),
           knownCards: knownCardsFor(entries),
           otherKnownIds: otherKnownIdsFor(found.accounts, id),
@@ -213,8 +228,70 @@ export function createAccountSettings({
     else await client.remove({ path: { id: key } })
   }
 
+  /** Preview deleting an account locally (never calls remote site APIs or alters upstream keys). */
+  function prepareDelete(selected) {
+    if (typeof selected !== "string" || !selected) {
+      throw new Error("请选择要删除的账号")
+    }
+    const found = state()
+    const current = found.accounts.get(selected)
+    if (!current?.entries?.length) {
+      throw new Error("该账号已退出，请刷新后重试")
+    }
+    const { site, email, entries } = current
+    const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+    const pluginEntries = entries.filter((entry) => !entry.archived)
+    const knownCards = knownCardsFor(entries)
+    const otherKnownIds = otherKnownIdsFor(found.accounts, selected)
+    const siteName = cleanSiteName(meta(source.auth, "siteName"))
+    const { slot, effectiveSlotId } = effectiveSlotFor(site, source.auth, source.archived ? "" : source.provider)
+    const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
+    const cards = [...new Set(pluginEntries.map((entry) => entry.provider))].map((provider) => {
+      const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !entries.some((entry) => entry.key === key))
+      return {
+        id: provider,
+        name: slotById.get(provider)?.name || siteName || provider,
+        action: remains ? "updated" : "deleted",
+        accountOnly: remains,
+        role: "source",
+        account: email,
+      }
+    })
+    const plan = planNativeProviders({
+      configDir: dir,
+      site,
+      identity: email.toLowerCase(),
+      name,
+      icon: "",
+      keys: [],
+      mode: "delete",
+      prune: true,
+      exclusive: true,
+      pluginCards: cards,
+      slotId: effectiveSlotId,
+      slotPinned: Boolean(slot?.site),
+      knownCards,
+      otherKnownIds,
+    })
+    return {
+      plan,
+      changes: plan.changes,
+      references: referencesFor(dir, plan),
+      account: selected,
+      label: formatAccountLabel(email, site, siteName),
+      saveSession: false,
+      removeAccount: true,
+      touched: [...new Set(entries.map((entry) => entry.key))],
+      snapshot: found.auths,
+      next: null,
+      targetKey: null,
+      old: entries,
+    }
+  }
+
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
   async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune }) {
+    if (mode === "delete") return prepareDelete(selected)
     let found = state()
     const current = found.accounts.get(selected)
     const signal = AbortSignal.timeout(45_000)
@@ -369,8 +446,10 @@ export function createAccountSettings({
     }
     const undo = []
     try {
-      await put(entry.targetKey, entry.next)
-      undo.push(() => put(entry.targetKey, auths[entry.targetKey]))
+      if (entry.targetKey) {
+        await put(entry.targetKey, entry.next)
+        undo.push(() => put(entry.targetKey, auths[entry.targetKey]))
+      }
       const written = applyNativeProviders(dir, entry.plan)
       undo.push(() => restoreNativeProviders(entry.plan, written))
       for (const { key, auth } of entry.old) {
@@ -382,7 +461,11 @@ export function createAccountSettings({
       for (const revert of undo.reverse()) {
         try { await revert() } catch { restorationFailed = true }
       }
-      if (restorationFailed) throw new Error("切换失败，部分配置无法恢复，请重新打开设置检查账号和供应商")
+      if (restorationFailed) {
+        throw new Error(entry.removeAccount
+          ? "删除失败，部分配置无法恢复，请重新打开设置检查账号和供应商"
+          : "切换失败，部分配置无法恢复，请重新打开设置检查账号和供应商")
+      }
       throw error
     }
   }
