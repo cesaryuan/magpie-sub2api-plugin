@@ -1402,6 +1402,46 @@ body {
   line-height: 1.45;
 }
 
+.ed-tpl-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ed-tpl-chip {
+  border: 1px solid var(--s2a-line);
+  background: var(--s2a-surface);
+  color: var(--s2a-muted);
+  font-family: var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
+  line-height: 1.3;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease, background-color 110ms ease;
+}
+
+.ed-tpl-chip:hover {
+  border-color: var(--s2a-accent);
+  color: var(--s2a-accent);
+  background: var(--s2a-accent-soft);
+}
+
+.ed-tpl-preview {
+  font-size: 11px;
+  color: var(--s2a-ink);
+  background: var(--s2a-pill);
+  padding: 4px 8px;
+  border-radius: 6px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.ed-tpl-preview span {
+  color: var(--s2a-muted);
+}
+
 .ed-segs {
   display: inline-flex;
   flex-wrap: wrap;

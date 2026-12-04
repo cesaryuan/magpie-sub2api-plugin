@@ -138,7 +138,19 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(badCheck.errors[2].site, 'bad-url');
   assert.equal(badCheck.errors[3].icon, 'bad-icon');
   // Native defaults helper & site-level nativeDefaults round-trip
-  assert.deepEqual(structuredClone(ui.BUILTIN_NATIVE_DEFAULTS), { modelSelection: 'all', unlisted: true });
+  assert.deepEqual(structuredClone(ui.BUILTIN_NATIVE_DEFAULTS), {
+    nameTemplate: '{site} · {group} · {rate} · {key}',
+    modelSelection: 'all',
+    unlisted: true,
+  });
+  assert.equal(
+    ui.renderNameTemplate('[{site}] {group} ({rate}) - {key}', { site: 'WYZ', group: 'Claude', rate: '', key: 'cc-main' }),
+    '[WYZ] Claude - cc-main',
+  );
+  assert.equal(
+    ui.renderNameTemplate('[{site}] {group} ({rate}) - {key}', { site: 'WYZ' }),
+    '[WYZ]',
+  );
   assert.deepEqual(structuredClone(ui.parseContextsText('128k, gpt-5=1m')), { map: { '*': 128000, 'gpt-5': 1000000 } });
   const withNative = ui.optionsToRows({
     sites: [

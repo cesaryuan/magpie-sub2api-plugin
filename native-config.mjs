@@ -10,8 +10,12 @@ export const SOCKET_MODES = new Set(["", "auto", "on", "off"])
 export const BALANCE_METHODS = new Set(["", "POST"])
 export const REFRESH_INTERVALS = new Set(["", "6h", "1d"])
 
+/** Default display name template for generated native providers. */
+export const DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate} · {key}"
+
 /** Built-in defaults for newly created native Sub2API providers. */
 export const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
+  nameTemplate: DEFAULT_NAME_TEMPLATE,
   modelSelection: "all",
   unlisted: true,
 })
@@ -60,7 +64,53 @@ const ENUM_FIELDS = {
   refreshEvery: REFRESH_INTERVALS,
 }
 
-const STRING_FIELDS = ["contexts", "proxy", "balancePath", "catalog"]
+const STRING_FIELDS = ["nameTemplate", "contexts", "proxy", "balancePath", "catalog"]
+
+const TEMPLATE_VARS = new Set(["site", "group", "rate", "key", "keyid", "groupid", "platform", "account"])
+const EMPTY_SENTINEL = "\u0000"
+
+/** Render a provider display-name template with smart cleanup of empty placeholders and separators. */
+export function renderNameTemplate(template, vars = {}) {
+  const raw = typeof template === "string" && template.trim() ? template.trim() : DEFAULT_NAME_TEMPLATE
+  const lookup = {
+    site: String(vars.site ?? "").trim(),
+    group: String(vars.group ?? "").trim(),
+    rate: String(vars.rate ?? "").trim(),
+    key: String(vars.key ?? "").trim(),
+    keyid: vars.keyId != null && vars.keyId !== "" ? String(vars.keyId).trim() : "",
+    groupid: vars.groupId != null && vars.groupId !== "" ? String(vars.groupId).trim() : "",
+    platform: String(vars.platform ?? "").trim(),
+    account: String(vars.account ?? "").trim(),
+  }
+
+  let out = raw.replace(/\{([a-zA-Z]+)\}/g, (match, name) => {
+    const key = name.toLowerCase()
+    if (!TEMPLATE_VARS.has(key)) return match
+    return lookup[key] || EMPTY_SENTINEL
+  })
+
+  for (let pass = 0; pass < 8; pass++) {
+    const prev = out
+    // Drop bracketed wrappers that contain only empty placeholders / separators
+    out = out.replace(/([(\[（【{])\s*[\u0000\s·|/\-—_,，:：]*\u0000[\u0000\s·|/\-—_,，:：]*([)\]）】}])/g, EMPTY_SENTINEL)
+    // Collapse adjacent empty placeholders separated by spaces or separators
+    out = out.replace(/\u0000(?:\s*[·|/\-—_,，:：]+\s*|\s+)\u0000/g, EMPTY_SENTINEL)
+    // Remove separator directly before an empty placeholder
+    out = out.replace(/\s*[·|/\-—_,，:：]+\s*\u0000/g, EMPTY_SENTINEL)
+    // Remove leading empty placeholder plus any separator immediately following it
+    out = out.replace(/^\s*\u0000\s*[·|/\-—_,，:：]+\s*/g, "")
+    if (out === prev) break
+  }
+
+  out = out
+    .replace(/\u0000+/g, " ")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120)
+
+  return out || lookup.site || "Sub2API"
+}
 
 function sanitizeInt(value, min, max) {
   if (value === null || value === "") return null

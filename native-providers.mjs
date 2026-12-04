@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { detectImageMime } from "./icon.mjs"
 import { formatRateMultiplier } from "./models.mjs"
-import { applyNativeConfigToProvider, resolveNativeConfig } from "./native-config.mjs"
+import { applyNativeConfigToProvider, renderNameTemplate, resolveNativeConfig } from "./native-config.mjs"
 
 const ENDPOINTS = { chat: "/v1", responses: "/v1", anthropic: "", gemini: "/v1beta" }
 const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/x-icon": "ico", "image/svg+xml": "svg" }
@@ -174,16 +174,32 @@ function primaryKeyId(members) {
   return sanitizeIdPart(sorted[0]?.id) || digest(JSON.stringify(sorted.map((k) => k.id))).slice(0, 8)
 }
 
-/** Build the display name for a group-mode native provider, including rate multiplier and key name(s). */
-function groupCardName(siteName, group, members) {
-  const label = members.find((key) => key.groupName)?.groupName ||
+/** Extract template variables for a group-mode native provider. */
+function groupTemplateVars(siteName, group, members, identity) {
+  const groupLabel = members.find((key) => key.groupName)?.groupName ||
     (group === "ungrouped" ? "未分组" : `分组 ${members[0].groupId}`)
   const rate = formatRateMultiplier(members.find((key) => key.rateMultiplier !== undefined)?.rateMultiplier)
   const keyNames = [...new Set(members.map((key) => String(key.name ?? "").trim()).filter(Boolean))]
   const keyPart = keyNames.length
     ? keyNames.slice(0, 2).join("/") + (keyNames.length > 2 ? ` 等${keyNames.length}个` : "")
     : ""
-  return [siteName, label, rate, keyPart].filter(Boolean).join(" · ")
+  const first = members[0] || {}
+  const platforms = [...new Set(members.map((key) => String(key.platform ?? "").trim()).filter(Boolean))]
+  return {
+    site: siteName,
+    group: groupLabel,
+    rate,
+    key: keyPart,
+    keyId: first.id != null ? String(first.id) : "",
+    groupId: first.groupId != null ? String(first.groupId) : "",
+    platform: platforms.join("/"),
+    account: identity || "",
+  }
+}
+
+/** Build the display name for a native provider using the resolved name template. */
+function targetCardName(template, vars) {
+  return renderNameTemplate(template, vars)
 }
 
 /** Format an auto-generated key label with the upstream Key ID (#id) placed at the end. */
@@ -403,6 +419,7 @@ export function planNativeProviders({
     }
   }
 
+  const nameTemplate = resolvedConfig.effective.nameTemplate
   const targetList = []
   if (mode === "group") {
     for (const [group, members] of groupKeys(keys)) {
@@ -417,7 +434,7 @@ export function planNativeProviders({
         preferredId: shortId,
         legacyId,
         keySlugs,
-        name: groupCardName(name, group, members),
+        name: targetCardName(nameTemplate, groupTemplateVars(name, group, members, identity)),
         keys: members,
         fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
       })
@@ -430,7 +447,7 @@ export function planNativeProviders({
       preferredId: baseId,
       legacyId: legacySiteId,
       keySlugs: null,
-      name,
+      name: targetCardName(nameTemplate, { site: name, account: identity || "" }),
       keys,
       fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
     })
@@ -481,6 +498,11 @@ export function planNativeProviders({
         provider.icon = `file:${picture.name}`
         addedNative = true
       }
+      if (resolvedConfig.explicitKeys.has("nameTemplate")) {
+        const title = target.name.slice(0, 120)
+        const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
+        provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
+      }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: true, fetchedModels: target.fetchedModels, site,
@@ -509,6 +531,11 @@ export function planNativeProviders({
       if (!provider.icon && picture) {
         provider.icon = `file:${picture.name}`
         addedNative = true
+      }
+      if (resolvedConfig.explicitKeys.has("nameTemplate")) {
+        const title = target.name.slice(0, 120)
+        const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
+        provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
       }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {

@@ -137,6 +137,18 @@
       secModels: "模型",
       secLimits: "限额与费用",
       secConnection: "连接",
+      edNameTemplate: "名称模板",
+      edNameTemplatePh: "{site} · {group} · {rate} · {key}",
+      edNameTemplateHint: "自定义生成的原生供应商名称，空变量与多余分隔符会自动清理；点击下方变量可插入：",
+      edNamePreviewGroup: "分组：",
+      edNamePreviewSite: "合并：",
+      edVarSite: "站点名",
+      edVarGroup: "分组名",
+      edVarRate: "倍率",
+      edVarKey: "Key 名",
+      edVarKeyId: "Key ID",
+      edVarPlatform: "平台",
+      edVarAccount: "账号",
       edModels: "模型",
       edModelAll: "全部模型",
       edModelList: "供应商列表",
@@ -378,6 +390,18 @@
       secModels: "Models",
       secLimits: "Limits and cost",
       secConnection: "Connection",
+      edNameTemplate: "Name template",
+      edNameTemplatePh: "{site} · {group} · {rate} · {key}",
+      edNameTemplateHint: "Customize generated native provider names; empty variables and extra separators are cleaned automatically. Click a variable to insert:",
+      edNamePreviewGroup: "Group: ",
+      edNamePreviewSite: "Merged: ",
+      edVarSite: "Site",
+      edVarGroup: "Group",
+      edVarRate: "Rate",
+      edVarKey: "Key name",
+      edVarKeyId: "Key ID",
+      edVarPlatform: "Platform",
+      edVarAccount: "Account",
       edModels: "Models",
       edModelAll: "All models",
       edModelList: "Vendor's list",
@@ -585,12 +609,16 @@
     return false;
   }
 
+  const DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate} · {key}";
+
   const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
+    nameTemplate: DEFAULT_NAME_TEMPLATE,
     modelSelection: "all",
     unlisted: true,
   });
 
   const NATIVE_FIELD_DEFAULTS = Object.freeze({
+    nameTemplate: DEFAULT_NAME_TEMPLATE,
     modelSelection: "all",
     unlisted: true,
     refreshEvery: "",
@@ -634,8 +662,39 @@
   });
 
   const NATIVE_ADVANCED_KEYS = new Set(
-    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => k !== "modelSelection" && k !== "unlisted" && k !== "refreshEvery"),
+    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => k !== "nameTemplate" && k !== "modelSelection" && k !== "unlisted" && k !== "refreshEvery"),
   );
+
+  function renderNameTemplate(template, vars = {}) {
+    const raw = typeof template === "string" && template.trim() ? template.trim() : DEFAULT_NAME_TEMPLATE;
+    const lookup = {
+      site: String(vars.site ?? "").trim(),
+      group: String(vars.group ?? "").trim(),
+      rate: String(vars.rate ?? "").trim(),
+      key: String(vars.key ?? "").trim(),
+      keyid: vars.keyId != null && vars.keyId !== "" ? String(vars.keyId).trim() : "",
+      groupid: vars.groupId != null && vars.groupId !== "" ? String(vars.groupId).trim() : "",
+      platform: String(vars.platform ?? "").trim(),
+      account: String(vars.account ?? "").trim(),
+    };
+    const allowed = new Set(Object.keys(lookup));
+    const E = "\u0000";
+    let out = raw.replace(/\{([a-zA-Z]+)\}/g, (match, name) => {
+      const k = name.toLowerCase();
+      if (!allowed.has(k)) return match;
+      return lookup[k] || E;
+    });
+    for (let pass = 0; pass < 8; pass++) {
+      const prev = out;
+      out = out.replace(/([(\[（【{])\s*[\u0000\s·|/\-—_,，:：]*\u0000[\u0000\s·|/\-—_,，:：]*([)\]）】}])/g, E);
+      out = out.replace(/\u0000(?:\s*[·|/\-—_,，:：]+\s*|\s+)\u0000/g, E);
+      out = out.replace(/\s*[·|/\-—_,，:：]+\s*\u0000/g, E);
+      out = out.replace(/^\s*\u0000\s*[·|/\-—_,，:：]+\s*/g, "");
+      if (out === prev) break;
+    }
+    out = out.replace(/\u0000+/g, " ").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    return out || lookup.site || "Sub2API";
+  }
 
   function parseContextsText(text) {
     if (typeof text !== "string" || !text.trim()) return { map: {} };
@@ -700,7 +759,7 @@
         out[f] = Number(n.toFixed(d));
       }
     }
-    for (const f of ["contexts", "proxy", "balancePath", "catalog"]) {
+    for (const f of ["nameTemplate", "contexts", "proxy", "balancePath", "catalog"]) {
       if (!Object.prototype.hasOwnProperty.call(raw, f) || typeof raw[f] !== "string") continue;
       const clean = raw[f].replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 512);
       if (f === "contexts" && clean && parseContextsText(clean).error) continue;
@@ -978,6 +1037,8 @@
     isRowDirty,
     buildCommitRows,
     BUILTIN_NATIVE_DEFAULTS,
+    DEFAULT_NAME_TEMPLATE,
+    renderNameTemplate,
     sanitizeNativeConfig,
     parseContextsText,
     countNativeOverrides,
@@ -2186,6 +2247,7 @@
       draft: JSON.parse(JSON.stringify(initial)),
       touched: new Set(Object.keys(initial)),
       rawText: {
+        nameTemplate: eff("nameTemplate") || "",
         contexts: eff("contexts") || "",
         maxConcurrency: eff("maxConcurrency") == null ? "" : String(eff("maxConcurrency")),
         maxAccounts: eff("maxAccounts") == null ? "" : String(eff("maxAccounts")),
@@ -2335,7 +2397,78 @@
     const rootGrid = document.createElement("div");
     rootGrid.className = "ed-grid";
 
-    // ---- Top Section: Models & Only Through Routing Groups ----
+    // ---- Top Section: Provider Name Template, Models & Only Through Routing Groups ----
+    const sampleSite = (isSite && state.title) ? state.title : "WYZ";
+    const previewEl = document.createElement("div");
+    previewEl.className = "ed-tpl-preview";
+    const drawTplPreview = () => {
+      const tpl = state.rawText.nameTemplate;
+      const gName = renderNameTemplate(tpl, {
+        site: sampleSite, group: "Claude", rate: "0.5x", key: "cc-main", keyId: "12", groupId: "7", platform: "anthropic", account: "user@example.com",
+      });
+      const sName = renderNameTemplate(tpl, {
+        site: sampleSite, account: "user@example.com",
+      });
+      previewEl.replaceChildren();
+      const s1 = document.createElement("span");
+      s1.textContent = dict.edNamePreviewGroup;
+      const sep = document.createElement("span");
+      sep.textContent = "   |   ";
+      const s2 = document.createElement("span");
+      s2.textContent = dict.edNamePreviewSite;
+      previewEl.append(s1, document.createTextNode(gName), sep, s2, document.createTextNode(sName));
+    };
+    const tplInput = makeInput({
+      value: state.rawText.nameTemplate,
+      placeholder: dict.edNameTemplatePh,
+      onInput: (v) => {
+        state.rawText.nameTemplate = v;
+        state.touched.add("nameTemplate");
+        drawTplPreview();
+      },
+    });
+    const varsWrap = document.createElement("div");
+    varsWrap.className = "ed-tpl-vars";
+    for (const [token, desc] of [
+      ["{site}", dict.edVarSite],
+      ["{group}", dict.edVarGroup],
+      ["{rate}", dict.edVarRate],
+      ["{key}", dict.edVarKey],
+      ["{keyId}", dict.edVarKeyId],
+      ["{platform}", dict.edVarPlatform],
+      ["{account}", dict.edVarAccount],
+    ]) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "ed-tpl-chip";
+      chip.textContent = `${token} ${desc}`;
+      chip.addEventListener("click", () => {
+        const cur = tplInput.value;
+        const start = tplInput.selectionStart ?? cur.length;
+        const end = tplInput.selectionEnd ?? cur.length;
+        const before = cur.slice(0, start);
+        const after = cur.slice(end);
+        const needSep = before.trim() && !/[\s·|/\-—_,，:：(\[（【{]$/.test(before);
+        const insert = (needSep ? " · " : "") + token;
+        tplInput.value = before + insert + after;
+        state.rawText.nameTemplate = tplInput.value;
+        state.touched.add("nameTemplate");
+        const caret = before.length + insert.length;
+        tplInput.focus();
+        try { tplInput.setSelectionRange(caret, caret); } catch {}
+        drawTplPreview();
+      });
+      varsWrap.append(chip);
+    }
+    drawTplPreview();
+    addRow(rootGrid, {
+      label: dict.edNameTemplate,
+      fields: ["nameTemplate"],
+      control: [tplInput, varsWrap, previewEl],
+      hint: dict.edNameTemplateHint,
+      top: true,
+    });
+
     const modelSeg = makeSegs(
       [
         ["all", dict.edModelAll],
@@ -2870,7 +3003,7 @@
       }
     }
 
-    for (const field of ["balancePath", "catalog"]) {
+    for (const field of ["nameTemplate", "balancePath", "catalog"]) {
       if (state.touched.has(field)) result[field] = String(state.rawText[field] ?? "").trim();
     }
 
@@ -3455,6 +3588,7 @@
     nativeModal.headerRows = headersToPairs(base.headers);
     const k = proxyKindOf(base.proxy);
     nativeModal.rawText = {
+      nameTemplate: base.nameTemplate || "",
       contexts: base.contexts || "",
       maxConcurrency: base.maxConcurrency == null ? "" : String(base.maxConcurrency),
       maxAccounts: base.maxAccounts == null ? "" : String(base.maxAccounts),

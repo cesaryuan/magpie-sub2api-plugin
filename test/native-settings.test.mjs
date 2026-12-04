@@ -367,3 +367,58 @@ test("settings service exposes /api/site-meta and list() includes cached siteNam
   assert.equal(after.sites[0].siteName, "Demo Relay")
   assert.equal(after.sites[0].icon, svgData)
 })
+
+test("custom nameTemplate formats group and site cards, cleans empty vars, respects site>global precedence, and renames on sync", (t) => {
+  const { configDir, file } = fixture(t)
+  const site = "https://tpl.example.test"
+  const identity = "alice@example.test"
+  const keys = [
+    { id: 12, name: "cc-main", key: "sk-12", groupId: 7, groupName: "Claude", rateMultiplier: 0.5, platform: "anthropic", protocol: "anthropic" },
+    { id: 45, name: "codex-k", key: "sk-45", groupId: 9, groupName: "Codex", platform: "openai", protocol: "responses" },
+  ]
+
+  // Site template overrides global template
+  const plan = planNativeProviders({
+    configDir, site, identity, name: "My-Relay",
+    keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
+    nativeConfig: {
+      global: { nameTemplate: "{site} / {group}" },
+      site: { nameTemplate: "[{site}] {group} ({rate}) - {key} #{keyId}" },
+    },
+  })
+  applyNativeProviders(configDir, plan)
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(saved[0].name, "[My-Relay] Claude (0.5x) - cc-main #12")
+  // Second key has no rate -> empty "()" is cleanly dropped while literal hyphen in "My-Relay" & "codex-k" stays intact
+  assert.equal(saved[1].name, "[My-Relay] Codex - codex-k #45")
+
+  // Changing template and syncing updates existing cards' display names
+  const renamedPlan = planNativeProviders({
+    configDir, site, identity, name: "My-Relay",
+    keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
+    knownCards: plan.nativeCards,
+    nativeConfig: {
+      global: { nameTemplate: "{group} · {rate} ({platform}) · {site}" },
+      site: {},
+    },
+  })
+  applyNativeProviders(configDir, renamedPlan)
+  const renamed = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(renamed[0].name, "Claude · 0.5x (anthropic) · My-Relay")
+  assert.equal(renamed[1].name, "Codex (openai) · My-Relay")
+
+  // Site (merged) mode with template including {account}
+  const mergedPlan = planNativeProviders({
+    configDir, site, identity, name: "My-Relay",
+    keys, mode: "site", exclusive: true, slotId: "sub2api-tpl", slotPinned: true,
+    knownCards: renamedPlan.nativeCards,
+    nativeConfig: {
+      global: { nameTemplate: "[{site}] {group} - {account}" },
+      site: {},
+    },
+  })
+  applyNativeProviders(configDir, mergedPlan)
+  const merged = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].name, "[My-Relay] - alice@example.test")
+})
