@@ -114,7 +114,7 @@ magpie plugin login sub2api
 
 ## 自定义供应商名称与多个 Sub2API 中转站
 
-默认情况下插件只注册一个名为 **Sub2API** 的供应商（所有站点账号都挂在它下面）。如果你有多个 Sub2API 中转站、希望在 Magpie 里分别显示成独立供应商卡片（各自有独立名称、独立站点图标、独立模型列表和路由），可以在 Magpie 的 `plugins.json` 中为本插件配置 `options`（或运行 `magpie plugin options`）：
+默认情况下插件只注册一个名为 **Sub2API** 的供应商（所有站点账号都挂在它下面）。如果你有多个 Sub2API 中转站、希望在 Magpie 里分别显示成独立供应商卡片（各自有独立名称、独立站点图标、独立模型列表和路由），可以直接在 Magpie 的 **插件（Plugins）** 页面点击本插件的 **选项（Options）** 按钮填入 JSON（或直接编辑 `~/.config/magpie/plugins.json` 中该插件的 `options` 字段）：
 
 ```json
 {

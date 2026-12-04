@@ -10,8 +10,18 @@
   "magpie": {
     "name": "Sub2API",
     "summary": {
-      "zh": "自定义 Sub2API 站点，使用账户密码接入模型、余额和每日签到。",
-      "en": "Sub2API model provider with site account login, balance and Pro daily check-in."
+      "zh": "自定义 Sub2API 站点，支持账号密码或浏览器令牌接入模型、余额和每日签到。",
+      "en": "Sub2API model provider with account or browser-token login, balance and Pro daily check-in."
+    },
+    "options": {
+      "name": "Sub2API",
+      "sites": [
+        {
+          "id": "site1",
+          "name": "我的中转站",
+          "site": "https://sub2api.example.com"
+        }
+      ]
     }
   },
   "license": "MIT",
