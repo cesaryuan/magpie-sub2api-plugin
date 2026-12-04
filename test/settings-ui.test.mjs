@@ -151,7 +151,7 @@ test('native-settings service serves unified settings HTML, bridge shim, app.js,
     ['/', 'text/html', '<script src="_magpie/bridge.js"></script>'],
     ['/_magpie/bridge.js', 'text/javascript', 'isServiceOrigin'],
     ['/app.js', 'text/javascript', '__sub2apiSettingsHelpers'],
-    ['/style.css', 'text/css', '.site-card'],
+    ['/style.css', 'text/css', '.site-item'],
   ]) {
     const res = await fetch(base + route);
     assert.equal(res.status, 200, `GET ${route}`);

@@ -10,8 +10,8 @@
   const I18N = {
     zh: {
       title: "Sub2API 站点",
-      subtitle: "配置中转站、登录账号，并选择在 Magpie 中使用的供应商模式。",
-      add: "添加站点",
+      subtitle: "点击任意站点行展开编辑，可直接在行内切换供应商模式或登录账号。",
+      add: "+ 添加站点",
       addBottom: "+ 添加新站点",
       save: "保存",
       saving: "保存中…",
@@ -25,20 +25,18 @@
       showJson: "查看 JSON",
       hideJson: "收起 JSON",
       emptyTitle: "尚未添加 Sub2API 站点",
-      emptyText: "添加你的 Sub2API 中转站地址，即可在同一页面登录账号并切换插件或原生供应商模式。",
-      emptyBtn: "添加第一个站点",
+      emptyText: "添加中转站地址后，即可在同一列表中登录账号并切换插件或原生供应商模式。",
+      emptyBtn: "+ 添加第一个站点",
       emptySignInBtn: "直接登录站点账号",
       siteLabel: "站点地址",
       sitePlaceholder: "https://sub2api.example.com",
       nameLabel: "显示名称（可选）",
-      namePlaceholder: "留空则自动获取站点名称",
-      nameAutoPlaceholder: (n) => `自动获取：${n}`,
+      namePlaceholder: "留空自动获取",
+      nameAutoPlaceholder: (n) => `自动：${n}`,
       idLabel: "自定义 ID（可选）",
       idPlaceholder: "留空自动生成",
       iconLabel: "自定义图标 URL（可选）",
-      iconPlaceholder: "留空自动获取站点图标",
-      moreShow: "更多设置",
-      moreHide: "收起更多设置",
+      iconPlaceholder: "留空自动获取",
       up: "上移",
       down: "下移",
       remove: "删除",
@@ -46,25 +44,24 @@
       unnamed: "未命名站点",
       draft: "待保存",
       active: "已启用",
-      count: (n) => `已配置 ${n} / ${MAX_SITES} 个站点`,
+      notLoggedIn: "未登录",
+      count: (n) => `共 ${n} / ${MAX_SITES} 个站点`,
       countDefault: "默认模式 · 1 个 Sub2API 供应商",
       errSiteRequired: "请填写站点地址",
-      errUrl: "请输入有效的 HTTPS 根地址（本机测试支持 HTTP），不要包含 /v1 或 /api/v1",
-      errIcon: "图标需为 https:// 链接或 data:image/ 地址",
+      errUrl: "请输入有效的 HTTPS 根地址（本机支持 HTTP），不含 /v1 或 /api/v1",
+      errIcon: "图标需为 https:// 或 data:image/ 地址",
       errRateLimit: "保存过于频繁，请 1 秒后再试。",
-      accountsHeading: "账号与供应商模式",
+      accountsHeading: "已登录账号",
       accountsCount: (n) => `${n} 个账号`,
-      accountsEmpty: "尚未登录此站点账号",
-      accountsSaveFirst: "保存站点后即可在此登录账号或切换供应商模式。",
+      accountsSaveFirst: "保存站点地址后即可登录账号或切换模式。",
       accountsConnecting: "正在连接本地账号服务…",
       accountsConnectBtn: "连接账号服务",
-      accountsOpenSidebar: "在侧栏打开「Sub2API 站点」即可在此管理账号和模式。",
-      accountsExpired: "本地账号服务会话已过期，请点击重新连接。",
+      accountsOpenSidebar: "请在侧栏「Sub2API 站点」页管理账号和模式。",
+      accountsExpired: "本地账号服务会话已过期。",
       reconnect: "重新连接",
       signInBtn: "登录账号",
       addAccountBtn: "+ 添加账号",
       signInOtherBtn: "登录其他站点",
-      signInTitle: "登录 Sub2API 账号",
       methodPassword: "邮箱和密码",
       methodToken: "浏览器令牌",
       emailLabel: "登录邮箱",
@@ -72,17 +69,19 @@
       passwordLabel: "密码",
       passwordPlaceholder: "站点登录密码",
       tokenLabel: "浏览器令牌",
-      tokenPlaceholder: "粘贴 auth_token 或包含 refresh_token 的 JSON",
-      tokenHint: "在站点网页 F12 控制台运行 localStorage.getItem('auth_token') 获取。",
-      modeLabel: "供应商模式",
-      modePlugin: "插件供应商",
-      modeGroup: "原生 · 按分组",
-      modeSite: "原生 · 合并 Key",
+      tokenPlaceholder: "粘贴 auth_token 或含 refresh_token 的 JSON",
+      tokenHint: "F12 控制台运行 localStorage.getItem('auth_token') 获取。",
+      modePlugin: "插件",
+      modeGroup: "原生·分组",
+      modeSite: "原生·合并",
+      modeFullPlugin: "插件供应商",
+      modeFullGroup: "原生 · 按分组",
+      modeFullSite: "原生 · 合并 Key",
       modeHintPlugin: "保留插件路由、自动同步 Key 与每日签到。",
       modeHintGroup: "每个分组生成独立原生卡片，同名模型可分开选择。",
       modeHintSite: "该账号所有 Key 合并到一张原生卡片，由 Magpie 统一调度。",
       currentModePrefix: "当前：",
-      pruneLabel: "删除已无可用 Key 的原生供应商",
+      pruneLabel: "删除无可用 Key 的原生供应商",
       actionSwitch: "切换模式",
       actionSync: "同步 Key",
       actionLoginPreview: "登录并预览",
@@ -91,7 +90,7 @@
       unchanged: "当前供应商已是最新状态，无需修改。",
       applySuccess: "变更已应用，可在 Magpie 供应商页面查看。",
       unmatchedTitle: "其他已登录账号",
-      unmatchedHint: "这些账号未绑定上方站点卡片，可在此直接切换模式或同步 Key。",
+      unmatchedHint: "未归属上方站点列表的账号，可直接切换模式或同步 Key。",
       confirmTitle: "确认供应商变更",
       confirmApply: "确认应用",
       confirmDeleteHint: "删除卡片会移除该卡片的模型选择与路由设置，历史用量记录会保留。",
@@ -108,11 +107,12 @@
       refGroup: "路由组",
       refProvider: "供应商",
       serviceErrorPrefix: "账号服务不可用：",
+      expandAria: "展开或收起站点详情",
     },
     en: {
       title: "Sub2API Sites",
-      subtitle: "Configure relay sites, sign in to accounts, and choose how Magpie exposes their providers.",
-      add: "Add site",
+      subtitle: "Click any site row to edit details, or switch provider modes and sign in inline.",
+      add: "+ Add site",
       addBottom: "+ Add new site",
       save: "Save",
       saving: "Saving…",
@@ -126,20 +126,18 @@
       showJson: "Show JSON",
       hideJson: "Hide JSON",
       emptyTitle: "No Sub2API sites yet",
-      emptyText: "Add a Sub2API relay URL to sign in and switch between plugin and native providers on one page.",
-      emptyBtn: "Add first site",
+      emptyText: "Add a relay site URL to sign in and switch between plugin and native providers in one place.",
+      emptyBtn: "+ Add first site",
       emptySignInBtn: "Sign in to a site",
       siteLabel: "Site URL",
       sitePlaceholder: "https://sub2api.example.com",
       nameLabel: "Display name (optional)",
-      namePlaceholder: "Leave blank to fetch from site",
-      nameAutoPlaceholder: (n) => `Auto-fetched: ${n}`,
+      namePlaceholder: "Auto-fetched",
+      nameAutoPlaceholder: (n) => `Auto: ${n}`,
       idLabel: "Custom ID (optional)",
       idPlaceholder: "Auto-generated",
       iconLabel: "Custom icon URL (optional)",
-      iconPlaceholder: "Leave blank to fetch site icon",
-      moreShow: "More settings",
-      moreHide: "Hide more settings",
+      iconPlaceholder: "Auto-fetched",
       up: "Move up",
       down: "Move down",
       remove: "Remove",
@@ -147,25 +145,24 @@
       unnamed: "Untitled site",
       draft: "Unsaved",
       active: "Active",
-      count: (n) => `${n} / ${MAX_SITES} sites configured`,
-      countDefault: "Default mode · 1 Sub2API provider",
+      notLoggedIn: "Not signed in",
+      count: (n) => `${n} / ${MAX_SITES} sites`,
+      countDefault: "Default · 1 Sub2API provider",
       errSiteRequired: "Site URL is required",
       errUrl: "Enter a valid HTTPS root URL (HTTP allowed for localhost) without /v1 or /api/v1",
       errIcon: "Icon must be an https:// URL or data:image/ URI",
       errRateLimit: "Please wait a second before saving again.",
-      accountsHeading: "Accounts & provider mode",
+      accountsHeading: "Signed-in accounts",
       accountsCount: (n) => `${n} account${n === 1 ? "" : "s"}`,
-      accountsEmpty: "No account signed in for this site",
-      accountsSaveFirst: "Save this site to sign in or switch its provider mode.",
+      accountsSaveFirst: "Save the site URL to sign in or switch modes.",
       accountsConnecting: "Connecting to local account service…",
       accountsConnectBtn: "Connect account service",
       accountsOpenSidebar: "Open Sub2API Sites from the sidebar to manage accounts and modes.",
-      accountsExpired: "Local account session expired. Reconnect to continue.",
+      accountsExpired: "Local account session expired.",
       reconnect: "Reconnect",
       signInBtn: "Sign in",
       addAccountBtn: "+ Add account",
       signInOtherBtn: "Sign in to another site",
-      signInTitle: "Sign in to Sub2API",
       methodPassword: "Email & password",
       methodToken: "Browser token",
       emailLabel: "Email",
@@ -175,24 +172,26 @@
       tokenLabel: "Browser token",
       tokenPlaceholder: "Paste auth_token or JSON with refresh_token",
       tokenHint: "Run localStorage.getItem('auth_token') in your site's browser console.",
-      modeLabel: "Provider mode",
-      modePlugin: "Plugin provider",
-      modeGroup: "Native · by group",
-      modeSite: "Native · all keys",
+      modePlugin: "Plugin",
+      modeGroup: "Native · Group",
+      modeSite: "Native · Merged",
+      modeFullPlugin: "Plugin provider",
+      modeFullGroup: "Native · by group",
+      modeFullSite: "Native · all keys",
       modeHintPlugin: "Uses plugin routing, automatic key sync, and daily check-in.",
       modeHintGroup: "Creates one native provider card per group so overlapping models stay separate.",
       modeHintSite: "Merges all keys into one native provider card managed directly by Magpie.",
       currentModePrefix: "Current: ",
-      pruneLabel: "Delete native providers that have no usable keys",
-      actionSwitch: "Switch mode",
+      pruneLabel: "Delete native providers without usable keys",
+      actionSwitch: "Switch",
       actionSync: "Sync keys",
       actionLoginPreview: "Sign in & preview",
       planning: "Reading keys and preparing preview…",
       applying: "Applying changes…",
       unchanged: "Your providers are already up to date.",
-      applySuccess: "Changes applied. View the result in Providers.",
+      applySuccess: "Changes applied. View results in Providers.",
       unmatchedTitle: "Other signed-in accounts",
-      unmatchedHint: "These accounts are not matched to a site above. Switch modes or sync keys here.",
+      unmatchedHint: "Accounts not linked to a site row above.",
       confirmTitle: "Review provider changes",
       confirmApply: "Apply changes",
       confirmDeleteHint: "Removing a card clears its model picks and routing rules. Usage history is preserved.",
@@ -209,6 +208,7 @@
       refGroup: "Routing group",
       refProvider: "Provider",
       serviceErrorPrefix: "Account service unavailable: ",
+      expandAria: "Expand or collapse site details",
     },
   };
 
@@ -304,7 +304,7 @@
       icon,
       autoIcon: autoIcon !== false,
       isDraft,
-      expanded: false,
+      open: isDraft,
       confirmDelete: false,
       _saved: null,
     };
@@ -409,6 +409,22 @@
     try { return new URL(check.normalized).host; } catch { return ""; }
   }
 
+  function monogramOf(title, host) {
+    const clean = String(title || host || "S2").trim();
+    const first = [...clean][0] || "S";
+    if (/[\u4e00-\u9fff]/.test(first)) return first;
+    const words = clean.replace(/[^A-Za-z0-9]+/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return clean.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "S2";
+  }
+
+  function toneOf(seed) {
+    let h = 0;
+    const text = String(seed || "");
+    for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) | 0;
+    return Math.abs(h) % 6;
+  }
+
   function buildCommitRows(allRows, commitKey) {
     const committed = [];
     for (const row of allRows) {
@@ -511,8 +527,6 @@
   function isSidebarPageSurface() {
     if (isOnServiceOrigin()) return true;
     if (window.magpie?.service) return true;
-    // In desktop Wails, a hidden startup Settings panel starts at 0 height,
-    // while an opened sidebar page fills the window height.
     return isDesktopWindow() && window.innerWidth > 0 && window.innerHeight > 320;
   }
 
@@ -531,10 +545,16 @@
     return Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT;
   }
 
-  function modeLabel(mode, dict) {
+  function modeShortLabel(mode, dict) {
     if (mode === "group") return dict.modeGroup;
     if (mode === "site") return dict.modeSite;
     return dict.modePlugin;
+  }
+
+  function modeFullLabel(mode, dict) {
+    if (mode === "group") return dict.modeFullGroup;
+    if (mode === "site") return dict.modeFullSite;
+    return dict.modeFullPlugin;
   }
 
   function modeHint(mode, dict) {
@@ -558,7 +578,7 @@
     return draft;
   }
 
-  function getSignInDraft(key, defaultMode = "plugin") {
+  function getSignInDraft(key, defaultMode = "group") {
     let draft = signInDrafts.get(key);
     if (!draft) {
       draft = { method: "password", site: "", email: "", password: "", token: "", mode: defaultMode };
@@ -573,7 +593,7 @@
     }
   }
 
-  // ---- Service Communication (with brief restart retry) ----
+  // ---- Service Communication ----
 
   async function serviceRequest(route, payload, { retries = 4 } = {}) {
     if (!isOnServiceOrigin()) {
@@ -642,14 +662,12 @@
         session = { key, expires: Date.now() + 15 * 60_000 };
         options = await window.magpie.options.set({ ...options, nativeSyncSession: session });
         if (window.magpie?.isServiceOrigin) {
-          // Already on the service origin: keep the page in place and reconnect once the restarted host answers.
           serviceKey = session.key;
           try { history.replaceState(null, "", "#" + new URLSearchParams({ key: session.key }).toString()); } catch {}
           await loadServiceAccounts({ retries: 10 });
           render();
           return;
         }
-        // Reload static settings document once so Magpie's pageHost warms the restarted Bun host.
         const next = new URL(location.href);
         next.searchParams.set("_sync", String(Date.now()));
         next.hash = "open-service";
@@ -686,7 +704,6 @@
     try {
       const data = await serviceRequest("accounts", undefined, { retries });
       accounts = Array.isArray(data?.accounts) ? data.accounts : [];
-      // Sync drafts to match newly loaded modes for accounts not currently being changed
       for (const acc of accounts) {
         const existing = accountDrafts.get(acc.id);
         if (!existing || !MODES.includes(existing.mode)) {
@@ -703,12 +720,11 @@
     }
   }
 
-  // ---- Persistence Helpers (Per-card & Structural Saves) ----
+  // ---- Persistence Helpers ----
 
   async function persistSiteRows(targetRows, { successMessage = "", savedKey = "" } = {}) {
     const dict = t();
     const { name, site, id, icon, autoIcon, sites, ...retained } = options;
-    // Keep the running local service lease fresh when already on the service origin
     if (isOnServiceOrigin() && serviceKey) {
       retained.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
     }
@@ -718,48 +734,41 @@
     try {
       const saved = await window.magpie.options.set(payload);
       options = saved || payload;
-      // Preserve any untouched drafts or dirty edits on other cards
       const freshSavedRows = optionsToRows(options);
       const updatedRows = [];
-      const savedByIndex = freshSavedRows;
       let savedCursor = 0;
       for (const cur of rows) {
         if (cur._key === savedKey) {
-          const fresh = savedByIndex[savedCursor++];
+          const fresh = freshSavedRows[savedCursor++];
           if (fresh) {
             fresh._key = cur._key;
-            fresh.expanded = cur.expanded;
+            fresh.open = cur.open;
             updatedRows.push(fresh);
           }
         } else if (cur.isDraft) {
           updatedRows.push(cur);
         } else {
-          const fresh = savedByIndex[savedCursor++];
+          const fresh = freshSavedRows[savedCursor++];
           if (fresh) {
             if (isRowDirty(cur)) {
               cur._saved = fresh._saved;
               updatedRows.push(cur);
             } else {
               fresh._key = cur._key;
-              fresh.expanded = cur.expanded;
+              fresh.open = cur.open;
               updatedRows.push(fresh);
             }
           }
         }
       }
-      while (savedCursor < savedByIndex.length) {
-        updatedRows.push(savedByIndex[savedCursor++]);
+      while (savedCursor < freshSavedRows.length) {
+        updatedRows.push(freshSavedRows[savedCursor++]);
       }
-      if (!savedKey) {
-        rows = freshSavedRows;
-      } else {
-        rows = updatedRows;
-      }
+      rows = savedKey ? updatedRows : freshSavedRows;
       rowErrors.delete(savedKey);
       if (successMessage) setNotice("ok", successMessage);
       await refreshActiveProviders();
       if (isOnServiceOrigin()) {
-        // Brief pause + retry while Bun host restarts after options.set
         await loadServiceAccounts({ retries: 8 });
       }
       for (const delay of [1600, 3600]) {
@@ -786,7 +795,7 @@
     const check = validateRow(row, dict);
     if (!check.ok) {
       rowErrors.set(row._key, check.errors);
-      if (check.errors.icon) row.expanded = true;
+      row.open = true;
       render();
       return;
     }
@@ -814,15 +823,15 @@
   function addDraftRow() {
     const dict = t();
     if (rows.length >= MAX_SITES) {
-      setNotice("err", dict.errMax || `最多支持 ${MAX_SITES} 个站点`);
+      setNotice("err", `最多支持 ${MAX_SITES} 个站点`);
       return;
     }
     setNotice("", "");
     const draft = makeRow({ isDraft: true });
     rows.push(draft);
     render();
-    const card = el.list.querySelector(`[data-row-key="${draft._key}"] input`);
-    if (card) card.focus();
+    const input = el.list.querySelector(`[data-row-key="${draft._key}"] .site-panel input`);
+    if (input) input.focus();
   }
 
   async function moveRow(index, delta) {
@@ -995,7 +1004,22 @@
     }));
   }
 
-  // ---- UI Builders ----
+  // ---- UI Components ----
+
+  function createAvatar(row, title, host) {
+    const box = document.createElement("span");
+    box.className = `site-avatar tone-${toneOf(host || title || row._key)}`;
+    box.setAttribute("aria-hidden", "true");
+    if (typeof row.icon === "string" && /^data:image\//i.test(row.icon.trim())) {
+      const img = document.createElement("img");
+      img.src = row.icon.trim();
+      img.alt = "";
+      box.append(img);
+    } else {
+      box.textContent = monogramOf(title, host);
+    }
+    return box;
+  }
 
   function createSegmented(items, activeValue, { disabled = false, onChange }) {
     const group = document.createElement("div");
@@ -1009,7 +1033,8 @@
       btn.setAttribute("aria-checked", String(item.value === activeValue));
       btn.textContent = item.label;
       btn.disabled = disabled;
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
         if (item.value !== activeValue) onChange(item.value);
       });
       group.append(btn);
@@ -1041,38 +1066,16 @@
     return { wrap, input };
   }
 
-  function createAccountRow(acc, dict) {
+  function createInlineModeControls(acc, dict) {
     const draft = getAccountDraft(acc);
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
     const currentPrimary = acc.mode || currentModes[0] || "";
     const isSwitching = currentPrimary && draft.mode !== currentPrimary;
     const canPrune = draft.mode !== "plugin" && currentModes.includes(draft.mode);
+    const busy = globalBusy || Boolean(savingKey);
 
-    const box = document.createElement("div");
-    box.className = "account-row";
-
-    const top = document.createElement("div");
-    top.className = "account-row-top";
-
-    const identity = document.createElement("div");
-    identity.className = "account-identity";
-    const emailEl = document.createElement("span");
-    emailEl.className = "account-email";
-    emailEl.textContent = acc.label;
-    identity.append(emailEl);
-
-    if (currentModes.length) {
-      for (const m of currentModes) {
-        const pill = document.createElement("span");
-        pill.className = "mode-pill" + (m !== "plugin" ? " is-native" : "");
-        pill.textContent = dict.currentModePrefix + modeLabel(m, dict);
-        identity.append(pill);
-      }
-    }
-    top.append(identity);
-
-    const controls = document.createElement("div");
-    controls.className = "account-controls";
+    const wrap = document.createElement("div");
+    wrap.className = "inline-account-bar";
 
     const seg = createSegmented(
       [
@@ -1082,7 +1085,7 @@
       ],
       draft.mode,
       {
-        disabled: globalBusy || Boolean(savingKey),
+        disabled: busy,
         onChange: (nextMode) => {
           draft.mode = nextMode;
           if (nextMode === "plugin" || !currentModes.includes(nextMode)) draft.prune = false;
@@ -1095,8 +1098,10 @@
     actionBtn.type = "button";
     actionBtn.className = "btn btn-sm " + (isSwitching ? "btn-primary" : "btn-subtle");
     actionBtn.textContent = isSwitching ? dict.actionSwitch : dict.actionSync;
-    actionBtn.disabled = globalBusy || Boolean(savingKey);
-    actionBtn.addEventListener("click", () => {
+    actionBtn.title = modeHint(draft.mode, dict);
+    actionBtn.disabled = busy;
+    actionBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
       runPreview({
         account: acc.id,
         mode: draft.mode,
@@ -1104,7 +1109,36 @@
       });
     });
 
-    controls.append(seg, actionBtn);
+    wrap.append(seg, actionBtn);
+    return { wrap, draft, canPrune };
+  }
+
+  function createAccountSubRow(acc, dict) {
+    const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
+    const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict);
+    const busy = globalBusy || Boolean(savingKey);
+
+    const box = document.createElement("div");
+    box.className = "account-row";
+
+    const line = document.createElement("div");
+    line.className = "account-row-line";
+
+    const identity = document.createElement("div");
+    identity.className = "account-identity";
+    const emailEl = document.createElement("span");
+    emailEl.className = "account-email";
+    emailEl.textContent = acc.label;
+    identity.append(emailEl);
+
+    for (const m of currentModes) {
+      const pill = document.createElement("span");
+      pill.className = "mode-pill" + (m !== "plugin" ? " is-native" : "");
+      pill.textContent = dict.currentModePrefix + modeFullLabel(m, dict);
+      identity.append(pill);
+    }
+
+    line.append(identity, controls);
 
     const metaRow = document.createElement("div");
     metaRow.className = "account-meta-row";
@@ -1119,13 +1153,13 @@
       const pruneCb = document.createElement("input");
       pruneCb.type = "checkbox";
       pruneCb.checked = !!draft.prune;
-      pruneCb.disabled = globalBusy || Boolean(savingKey);
+      pruneCb.disabled = busy;
       pruneCb.addEventListener("change", () => { draft.prune = pruneCb.checked; });
       pruneLbl.append(pruneCb, document.createTextNode(dict.pruneLabel));
       metaRow.append(pruneLbl);
     }
 
-    box.append(top, controls, metaRow);
+    box.append(line, metaRow);
     return box;
   }
 
@@ -1134,8 +1168,8 @@
     const drawer = document.createElement("div");
     drawer.className = "signin-drawer";
 
-    const head = document.createElement("div");
-    head.className = "signin-drawer-head";
+    const top = document.createElement("div");
+    top.className = "signin-top";
 
     const methodSeg = createSegmented(
       [
@@ -1168,8 +1202,8 @@
       },
     );
 
-    head.append(methodSeg, modeSeg);
-    drawer.append(head);
+    top.append(methodSeg, modeSeg);
+    drawer.append(top);
 
     const submitBtn = document.createElement("button");
     submitBtn.type = "button";
@@ -1195,8 +1229,11 @@
       }
     };
 
+    const fields = document.createElement("div");
+    fields.className = "signin-fields";
+
     if (!fixedSite) {
-      const siteField = createField({
+      fields.append(createField({
         label: dict.siteLabel,
         value: draft.site,
         placeholder: dict.sitePlaceholder,
@@ -1205,35 +1242,32 @@
         autocomplete: "url",
         onInput: (val) => { draft.site = val; updateReady(); },
         onKeyDown: onEnter,
-      });
-      drawer.append(siteField.wrap);
+      }).wrap);
     }
 
     if (draft.method === "password") {
-      const fields = document.createElement("div");
-      fields.className = "signin-fields";
-      const emailField = createField({
-        label: dict.emailLabel,
-        value: draft.email,
-        placeholder: dict.emailPlaceholder,
-        type: "email",
-        disabled: globalBusy,
-        autocomplete: "username",
-        onInput: (val) => { draft.email = val; updateReady(); },
-        onKeyDown: onEnter,
-      });
-      const passField = createField({
-        label: dict.passwordLabel,
-        value: draft.password,
-        placeholder: dict.passwordPlaceholder,
-        type: "password",
-        disabled: globalBusy,
-        autocomplete: "current-password",
-        onInput: (val) => { draft.password = val; updateReady(); },
-        onKeyDown: onEnter,
-      });
-      fields.append(emailField.wrap, passField.wrap);
-      drawer.append(fields);
+      fields.append(
+        createField({
+          label: dict.emailLabel,
+          value: draft.email,
+          placeholder: dict.emailPlaceholder,
+          type: "email",
+          disabled: globalBusy,
+          autocomplete: "username",
+          onInput: (val) => { draft.email = val; updateReady(); },
+          onKeyDown: onEnter,
+        }).wrap,
+        createField({
+          label: dict.passwordLabel,
+          value: draft.password,
+          placeholder: dict.passwordPlaceholder,
+          type: "password",
+          disabled: globalBusy,
+          autocomplete: "current-password",
+          onInput: (val) => { draft.password = val; updateReady(); },
+          onKeyDown: onEnter,
+        }).wrap,
+      );
     } else {
       const tokField = createField({
         label: dict.tokenLabel,
@@ -1249,8 +1283,9 @@
       tokHint.className = "field-hint";
       tokHint.textContent = dict.tokenHint;
       tokField.wrap.append(tokHint);
-      drawer.append(tokField.wrap);
+      fields.append(tokField.wrap);
     }
+    drawer.append(fields);
 
     const footer = document.createElement("div");
     footer.className = "signin-footer";
@@ -1295,114 +1330,6 @@
     footer.append(hint, actions);
     drawer.append(footer);
     return drawer;
-  }
-
-  function createAccountsSection(row, providerId, dict) {
-    const section = document.createElement("div");
-    section.className = "card-accounts";
-
-    const siteUrlChanged = !row.isDraft && row._saved && normalizeRowSnapshot(row).site !== row._saved.site;
-    const urlCheck = validateSiteUrl(row.site);
-    const normalizedSite = urlCheck.ok ? urlCheck.normalized : "";
-
-    if (row.isDraft || siteUrlChanged) {
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = dict.accountsSaveFirst;
-      section.append(hint);
-      return section;
-    }
-
-    if (serviceState === "connecting") {
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = dict.accountsConnecting;
-      section.append(hint);
-      return section;
-    }
-
-    if (serviceState === "panel_only") {
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = dict.accountsOpenSidebar;
-      section.append(hint);
-      return section;
-    }
-
-    if (serviceState !== "ready") {
-      const head = document.createElement("div");
-      head.className = "card-accounts-head";
-      const hint = document.createElement("p");
-      hint.className = "field-hint";
-      hint.textContent = serviceState === "expired"
-        ? dict.accountsExpired
-        : serviceError
-          ? dict.serviceErrorPrefix + serviceError
-          : dict.accountsEmpty;
-      head.append(hint);
-      if (canReachService()) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn btn-sm btn-subtle";
-        btn.textContent = serviceState === "expired" ? dict.reconnect : dict.accountsConnectBtn;
-        btn.disabled = globalBusy || Boolean(savingKey);
-        btn.addEventListener("click", () => connectToService({ mintIfNeeded: true }));
-        head.append(btn);
-      }
-      section.append(head);
-      return section;
-    }
-
-    const siteAccounts = normalizedSite
-      ? accounts.filter((acc) => acc.site === normalizedSite)
-      : [];
-    const drawerOpen = openSignInKey === row._key;
-
-    const head = document.createElement("div");
-    head.className = "card-accounts-head";
-
-    const labelWrap = document.createElement("span");
-    labelWrap.className = "card-accounts-label";
-    labelWrap.textContent = dict.accountsHeading;
-    const countNote = document.createElement("span");
-    countNote.className = "card-accounts-note";
-    countNote.textContent = siteAccounts.length ? dict.accountsCount(siteAccounts.length) : dict.accountsEmpty;
-    labelWrap.append(countNote);
-
-    head.append(labelWrap);
-    if (!drawerOpen) {
-      const toggleSignInBtn = document.createElement("button");
-      toggleSignInBtn.type = "button";
-      toggleSignInBtn.className = "btn btn-sm " + (siteAccounts.length ? "btn-ghost" : "btn-subtle");
-      toggleSignInBtn.textContent = siteAccounts.length ? dict.addAccountBtn : dict.signInBtn;
-      toggleSignInBtn.disabled = globalBusy || Boolean(savingKey);
-      toggleSignInBtn.addEventListener("click", () => {
-        openSignInKey = row._key;
-        render();
-      });
-      head.append(toggleSignInBtn);
-    }
-    section.append(head);
-
-    if (siteAccounts.length) {
-      const list = document.createElement("div");
-      list.className = "account-list";
-      for (const acc of siteAccounts) {
-        list.append(createAccountRow(acc, dict));
-      }
-      section.append(list);
-    }
-
-    if (drawerOpen) {
-      section.append(createSignInDrawer({
-        drawerKey: row._key,
-        slotId: providerId,
-        fixedSite: normalizedSite,
-        dict,
-      }));
-    }
-
-    return section;
   }
 
   // ---- Main Render ----
@@ -1452,7 +1379,7 @@
 
     el.unmatchedList.replaceChildren();
     for (const acc of unmatched) {
-      el.unmatchedList.append(createAccountRow(acc, dict));
+      el.unmatchedList.append(createAccountSubRow(acc, dict));
     }
     if (drawerOpen) {
       el.unmatchedList.append(createSignInDrawer({
@@ -1469,6 +1396,7 @@
     const ids = computeProviderIds(rows);
     const busy = Boolean(savingKey) || globalBusy;
     el.list.replaceChildren();
+    el.list.classList.toggle("is-empty", rows.length === 0);
 
     if (!rows.length) {
       const empty = document.createElement("div");
@@ -1514,47 +1442,78 @@
       const rowErr = rowErrors.get(row._key) || {};
       const dirty = isRowDirty(row);
       const isSavingThis = savingKey === row._key;
-
-      const card = document.createElement("article");
-      card.className = "site-card" + (row.isDraft ? " is-draft" : dirty ? " is-dirty" : "");
-      card.dataset.rowKey = row._key;
-
-      const body = document.createElement("div");
-      body.className = "site-card-body";
-
-      const head = document.createElement("div");
-      head.className = "site-card-head";
-
-      const meta = document.createElement("div");
-      meta.className = "site-meta";
+      const siteUrlChanged = !row.isDraft && row._saved && normalizeRowSnapshot(row).site !== row._saved.site;
+      const urlCheck = validateSiteUrl(row.site);
+      const normalizedSite = urlCheck.ok ? urlCheck.normalized : "";
+      const host = siteHostOf(row.site);
       const fetchedName = activeProviders.get(providerId) || "";
       const displayTitleOf = (r) => r.name.trim() || fetchedName || siteHostOf(r.site) || dict.unnamed;
+      const titleText = displayTitleOf(row);
 
+      const siteAccounts = (!row.isDraft && !siteUrlChanged && serviceState === "ready" && normalizedSite)
+        ? accounts.filter((acc) => acc.site === normalizedSite)
+        : [];
+      const singleAcc = siteAccounts.length === 1 ? siteAccounts[0] : null;
+      const drawerOpen = openSignInKey === row._key;
+
+      const item = document.createElement("article");
+      item.className = "site-item" + (row.open ? " is-open" : "") + (row.isDraft ? " is-draft" : dirty ? " is-dirty" : "");
+      item.dataset.rowKey = row._key;
+
+      // ---- Compact Magpie-style Main Row ----
+      const mainRow = document.createElement("div");
+      mainRow.className = "site-row";
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "site-row-trigger";
+      trigger.setAttribute("aria-expanded", String(!!row.open));
+      trigger.addEventListener("click", () => {
+        row.open = !row.open;
+        render();
+      });
+
+      const avatar = createAvatar(row, titleText, host);
+
+      const who = document.createElement("div");
+      who.className = "site-who";
+
+      const line1 = document.createElement("div");
+      line1.className = "site-line1";
       const titleEl = document.createElement("span");
       titleEl.className = "site-title";
-      titleEl.textContent = displayTitleOf(row);
-
+      titleEl.textContent = titleText;
       const idTag = document.createElement("span");
       idTag.className = "id-tag";
       idTag.textContent = providerId;
-      meta.append(titleEl, idTag);
-
+      line1.append(titleEl, idTag);
       if (row.isDraft) {
-        const draftBadge = document.createElement("span");
-        draftBadge.className = "status-draft";
-        draftBadge.textContent = dict.draft;
-        meta.append(draftBadge);
-      } else if (activeProviders.has(providerId)) {
-        const activeBadge = document.createElement("span");
-        activeBadge.className = "status-dot";
-        activeBadge.textContent = dict.active;
-        meta.append(activeBadge);
+        const draftTag = document.createElement("span");
+        draftTag.className = "status-draft";
+        draftTag.textContent = dict.draft;
+        line1.append(draftTag);
       }
 
-      const tools = document.createElement("div");
-      tools.className = "row-tools";
+      const subParts = [];
+      if (host) subParts.push(host);
+      if (singleAcc) {
+        subParts.push(singleAcc.label.replace(/\s*·\s*[^·]+$/, "") || singleAcc.label);
+      } else if (siteAccounts.length > 1) {
+        subParts.push(dict.accountsCount(siteAccounts.length));
+      } else if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
+        subParts.push(dict.notLoggedIn);
+      }
+      const subEl = document.createElement("div");
+      subEl.className = "site-sub";
+      subEl.textContent = subParts.join(" · ") || dict.sitePlaceholder;
 
-      // Per-card contextual Save / Discard group (appears ONLY when this card is dirty or draft)
+      who.append(line1, subEl);
+      trigger.append(avatar, who);
+
+      // Right horizontal strip: contextual Save/Discard + inline mode switcher / sign-in + status + chevron
+      const right = document.createElement("div");
+      right.className = "row-inline-right";
+
       const saveGroup = document.createElement("div");
       saveGroup.className = "row-save-group";
       saveGroup.hidden = !dirty;
@@ -1564,17 +1523,184 @@
       btnDiscard.className = "btn btn-sm btn-ghost";
       btnDiscard.textContent = row.isDraft ? dict.cancel : dict.discard;
       btnDiscard.disabled = busy;
-      btnDiscard.addEventListener("click", () => discardSingleRow(row));
+      btnDiscard.addEventListener("click", (e) => {
+        e.stopPropagation();
+        discardSingleRow(row);
+      });
 
       const btnSaveRow = document.createElement("button");
       btnSaveRow.type = "button";
       btnSaveRow.className = "btn btn-sm btn-primary";
       btnSaveRow.textContent = isSavingThis ? dict.saving : dict.save;
       btnSaveRow.disabled = busy;
-      btnSaveRow.addEventListener("click", () => saveSingleRow(row));
+      btnSaveRow.addEventListener("click", (e) => {
+        e.stopPropagation();
+        saveSingleRow(row);
+      });
 
       saveGroup.append(btnDiscard, btnSaveRow);
-      tools.append(saveGroup);
+      right.append(saveGroup);
+
+      let singleControlMeta = null;
+      if (!row.isDraft && !siteUrlChanged && serviceState === "ready") {
+        if (singleAcc) {
+          singleControlMeta = createInlineModeControls(singleAcc, dict);
+          right.append(singleControlMeta.wrap);
+        } else if (siteAccounts.length === 0) {
+          const btnSignIn = document.createElement("button");
+          btnSignIn.type = "button";
+          btnSignIn.className = "btn btn-sm btn-subtle";
+          btnSignIn.textContent = dict.signInBtn;
+          btnSignIn.disabled = busy;
+          btnSignIn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            row.open = true;
+            openSignInKey = row._key;
+            render();
+          });
+          right.append(btnSignIn);
+        } else {
+          const accBadge = document.createElement("span");
+          accBadge.className = "mode-pill is-native";
+          accBadge.textContent = dict.accountsCount(siteAccounts.length);
+          right.append(accBadge);
+        }
+      } else if (!row.isDraft && !siteUrlChanged && serviceState !== "connecting" && serviceState !== "panel_only" && canReachService()) {
+        const btnConn = document.createElement("button");
+        btnConn.type = "button";
+        btnConn.className = "btn btn-sm btn-subtle";
+        btnConn.textContent = serviceState === "expired" ? dict.reconnect : dict.accountsConnectBtn;
+        btnConn.disabled = busy;
+        btnConn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          connectToService({ mintIfNeeded: true });
+        });
+        right.append(btnConn);
+      }
+
+      if (!row.isDraft && activeProviders.has(providerId)) {
+        const dot = document.createElement("span");
+        dot.className = "status-dot";
+        dot.textContent = dict.active;
+        right.append(dot);
+      }
+
+      const chevron = document.createElement("button");
+      chevron.type = "button";
+      chevron.className = "chevron-btn";
+      chevron.setAttribute("aria-label", dict.expandAria);
+      chevron.setAttribute("aria-expanded", String(!!row.open));
+      chevron.textContent = "›";
+      chevron.addEventListener("click", (e) => {
+        e.stopPropagation();
+        row.open = !row.open;
+        render();
+      });
+      right.append(chevron);
+
+      mainRow.append(trigger, right);
+      item.append(mainRow);
+
+      // ---- Expanded Inline Workbench Panel (4-column horizontal edit + toolbar + accounts/login) ----
+      const panel = document.createElement("div");
+      panel.className = "site-panel";
+      panel.hidden = !row.open;
+
+      const syncCardDirtyUI = () => {
+        const nowDirty = isRowDirty(row);
+        item.classList.toggle("is-dirty", !row.isDraft && nowDirty);
+        saveGroup.hidden = !nowDirty;
+        const nextTitle = displayTitleOf(row);
+        const nextHost = siteHostOf(row.site);
+        titleEl.textContent = nextTitle;
+        idTag.textContent = computeProviderIds(rows)[index];
+        if (!singleAcc && siteAccounts.length === 0) {
+          subEl.textContent = nextHost || dict.sitePlaceholder;
+        }
+        if (showJson) {
+          el.jsonPreview.textContent = JSON.stringify(rowsToOptions(rows), null, 2);
+        }
+      };
+
+      const handleFieldKey = (e) => {
+        if (e.key === "Enter" && isRowDirty(row) && !busy) {
+          e.preventDefault();
+          saveSingleRow(row);
+        } else if (e.key === "Escape" && isRowDirty(row) && !busy) {
+          e.preventDefault();
+          discardSingleRow(row);
+        }
+      };
+
+      const editGrid = document.createElement("div");
+      editGrid.className = "edit-grid";
+      editGrid.append(
+        createField({
+          label: dict.siteLabel,
+          value: row.site,
+          placeholder: dict.sitePlaceholder,
+          type: "url",
+          error: rowErr.site,
+          disabled: busy,
+          onInput: (val) => {
+            row.site = val;
+            if (rowErrors.get(row._key)?.site) {
+              rowErrors.set(row._key, { ...rowErrors.get(row._key), site: "" });
+              render();
+              return;
+            }
+            syncCardDirtyUI();
+          },
+          onKeyDown: handleFieldKey,
+        }).wrap,
+        createField({
+          label: dict.nameLabel,
+          value: row.name,
+          placeholder: fetchedName ? dict.nameAutoPlaceholder(fetchedName) : dict.namePlaceholder,
+          disabled: busy,
+          onInput: (val) => {
+            row.name = val;
+            syncCardDirtyUI();
+          },
+          onKeyDown: handleFieldKey,
+        }).wrap,
+        createField({
+          label: dict.idLabel,
+          value: row.id,
+          placeholder: dict.idPlaceholder,
+          disabled: busy,
+          onInput: (val) => {
+            row.id = val;
+            syncCardDirtyUI();
+          },
+          onKeyDown: handleFieldKey,
+        }).wrap,
+        createField({
+          label: dict.iconLabel,
+          value: row.icon,
+          placeholder: dict.iconPlaceholder,
+          error: rowErr.icon,
+          disabled: busy,
+          onInput: (val) => {
+            row.icon = val;
+            if (rowErrors.get(row._key)?.icon) {
+              rowErrors.set(row._key, { ...rowErrors.get(row._key), icon: "" });
+              render();
+              return;
+            }
+            syncCardDirtyUI();
+          },
+          onKeyDown: handleFieldKey,
+        }).wrap,
+      );
+      panel.append(editGrid);
+
+      // Compact inline toolbar (move, delete, prune option for single-account, + add account)
+      const toolbar = document.createElement("div");
+      toolbar.className = "panel-toolbar";
+
+      const tbLeft = document.createElement("div");
+      tbLeft.className = "panel-toolbar-left";
 
       const btnUp = document.createElement("button");
       btnUp.type = "button";
@@ -1594,7 +1720,7 @@
       btnDown.disabled = busy || index === rows.length - 1;
       btnDown.addEventListener("click", () => moveRow(index, 1));
 
-      tools.append(btnUp, btnDown);
+      tbLeft.append(btnUp, btnDown);
 
       if (row.confirmDelete) {
         const confirmWrap = document.createElement("span");
@@ -1616,7 +1742,7 @@
           render();
         });
         confirmWrap.append(btnConfirmDel, btnCancelDel);
-        tools.append(confirmWrap);
+        tbLeft.append(confirmWrap);
       } else {
         const btnDel = document.createElement("button");
         btnDel.type = "button";
@@ -1632,120 +1758,98 @@
             render();
           }
         });
-        tools.append(btnDel);
+        tbLeft.append(btnDel);
       }
 
-      head.append(meta, tools);
+      const tbRight = document.createElement("div");
+      tbRight.className = "panel-toolbar-right";
 
-      const syncCardDirtyUI = () => {
-        const nowDirty = isRowDirty(row);
-        card.classList.toggle("is-dirty", !row.isDraft && nowDirty);
-        saveGroup.hidden = !nowDirty;
-        titleEl.textContent = displayTitleOf(row);
-        idTag.textContent = computeProviderIds(rows)[index];
-        if (showJson) {
-          el.jsonPreview.textContent = JSON.stringify(rowsToOptions(rows), null, 2);
+      if (singleControlMeta) {
+        const hintEl = document.createElement("span");
+        hintEl.className = "field-hint";
+        hintEl.textContent = modeHint(singleControlMeta.draft.mode, dict);
+        tbRight.append(hintEl);
+
+        if (singleControlMeta.canPrune) {
+          const pruneLbl = document.createElement("label");
+          pruneLbl.className = "check-label";
+          const pruneCb = document.createElement("input");
+          pruneCb.type = "checkbox";
+          pruneCb.checked = !!singleControlMeta.draft.prune;
+          pruneCb.disabled = busy;
+          pruneCb.addEventListener("change", () => { singleControlMeta.draft.prune = pruneCb.checked; });
+          pruneLbl.append(pruneCb, document.createTextNode(dict.pruneLabel));
+          tbRight.append(pruneLbl);
         }
-      };
+      }
 
-      const handleFieldKey = (e) => {
-        if (e.key === "Enter" && isRowDirty(row) && !busy) {
-          e.preventDefault();
-          saveSingleRow(row);
-        } else if (e.key === "Escape" && isRowDirty(row) && !busy) {
-          e.preventDefault();
-          discardSingleRow(row);
+      if (!row.isDraft && !siteUrlChanged && serviceState === "ready" && !drawerOpen) {
+        const addAccBtn = document.createElement("button");
+        addAccBtn.type = "button";
+        addAccBtn.className = "btn btn-sm btn-ghost";
+        addAccBtn.textContent = siteAccounts.length ? dict.addAccountBtn : dict.signInBtn;
+        addAccBtn.disabled = busy;
+        addAccBtn.addEventListener("click", () => {
+          openSignInKey = row._key;
+          render();
+        });
+        tbRight.append(addAccBtn);
+      }
+
+      toolbar.append(tbLeft, tbRight);
+      panel.append(toolbar);
+
+      // Expanded sub-area: only when multi-account, sign-in drawer open, or status note needed
+      const needsSubArea = row.isDraft || siteUrlChanged || siteAccounts.length > 1 || drawerOpen || serviceState !== "ready";
+      if (needsSubArea) {
+        const sub = document.createElement("div");
+        sub.className = "panel-accounts";
+
+        if (row.isDraft || siteUrlChanged) {
+          const note = document.createElement("p");
+          note.className = "field-hint";
+          note.textContent = dict.accountsSaveFirst;
+          sub.append(note);
+        } else if (serviceState === "connecting") {
+          const note = document.createElement("p");
+          note.className = "field-hint";
+          note.textContent = dict.accountsConnecting;
+          sub.append(note);
+        } else if (serviceState === "panel_only") {
+          const note = document.createElement("p");
+          note.className = "field-hint";
+          note.textContent = dict.accountsOpenSidebar;
+          sub.append(note);
+        } else if (serviceState !== "ready") {
+          const note = document.createElement("p");
+          note.className = "field-hint";
+          note.textContent = serviceState === "expired"
+            ? dict.accountsExpired
+            : serviceError
+              ? dict.serviceErrorPrefix + serviceError
+              : dict.notLoggedIn;
+          sub.append(note);
+        } else {
+          if (siteAccounts.length > 1) {
+            for (const acc of siteAccounts) {
+              sub.append(createAccountSubRow(acc, dict));
+            }
+          }
+          if (drawerOpen) {
+            sub.append(createSignInDrawer({
+              drawerKey: row._key,
+              slotId: providerId,
+              fixedSite: normalizedSite,
+              dict,
+            }));
+          }
         }
-      };
 
-      const mainGrid = document.createElement("div");
-      mainGrid.className = "grid-main";
+        if (sub.childElementCount > 0) panel.append(sub);
+      }
 
-      const siteField = createField({
-        label: dict.siteLabel,
-        value: row.site,
-        placeholder: dict.sitePlaceholder,
-        type: "url",
-        error: rowErr.site,
-        disabled: busy,
-        onInput: (val) => {
-          row.site = val;
-          if (rowErrors.get(row._key)?.site) {
-            rowErrors.set(row._key, { ...rowErrors.get(row._key), site: "" });
-            render();
-            return;
-          }
-          syncCardDirtyUI();
-        },
-        onKeyDown: handleFieldKey,
-      });
-
-      const nameField = createField({
-        label: dict.nameLabel,
-        value: row.name,
-        placeholder: fetchedName ? dict.nameAutoPlaceholder(fetchedName) : dict.namePlaceholder,
-        error: rowErr.name,
-        disabled: busy,
-        onInput: (val) => {
-          row.name = val;
-          syncCardDirtyUI();
-        },
-        onKeyDown: handleFieldKey,
-      });
-
-      mainGrid.append(siteField.wrap, nameField.wrap);
-
-      const advBar = document.createElement("div");
-      advBar.className = "adv-bar";
-      const advBtn = document.createElement("button");
-      advBtn.type = "button";
-      advBtn.className = "link-btn adv-toggle";
-      advBtn.textContent = (row.expanded ? "▾ " : "▸ ") + (row.expanded ? dict.moreHide : dict.moreShow);
-      advBtn.addEventListener("click", () => {
-        row.expanded = !row.expanded;
-        render();
-      });
-      advBar.append(advBtn);
-
-      const advBox = document.createElement("div");
-      advBox.className = "adv-box";
-      advBox.hidden = !row.expanded;
-
-      const idField = createField({
-        label: dict.idLabel,
-        value: row.id,
-        placeholder: dict.idPlaceholder,
-        disabled: busy,
-        onInput: (val) => {
-          row.id = val;
-          syncCardDirtyUI();
-        },
-        onKeyDown: handleFieldKey,
-      });
-
-      const iconField = createField({
-        label: dict.iconLabel,
-        value: row.icon,
-        placeholder: dict.iconPlaceholder,
-        error: rowErr.icon,
-        disabled: busy,
-        onInput: (val) => {
-          row.icon = val;
-          if (rowErrors.get(row._key)?.icon) {
-            rowErrors.set(row._key, { ...rowErrors.get(row._key), icon: "" });
-            render();
-            return;
-          }
-          syncCardDirtyUI();
-        },
-        onKeyDown: handleFieldKey,
-      });
-
-      advBox.append(idField.wrap, iconField.wrap);
-
-      body.append(head, mainGrid, advBar, advBox);
-      card.append(body, createAccountsSection(row, providerId, dict));
-      el.list.append(card);
+      item.append(panel);
+      el.list.append(item);
     });
 
     renderUnmatched(dict);
@@ -1799,6 +1903,8 @@
           const ids = computeProviderIds(rows);
           const hit = ids.indexOf(targetId);
           if (hit >= 0) {
+            rows[hit].open = true;
+            render();
             const card = el.list.querySelector(`[data-row-key="${rows[hit]._key}"]`);
             if (card?.scrollIntoView) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
           }
@@ -1820,21 +1926,16 @@
         return;
       }
 
-      // Running on Magpie's static plugin page origin:
-      // 1) If we just minted a session and reloaded to warm Bun, jump directly to service origin.
       if (canReachService() && location.hash === "#open-service" && validLease(options.nativeSyncSession)) {
         await connectToService({ mintIfNeeded: false });
         return;
       }
 
-      // 2) If a valid session lease already exists, upgrade silently with zero host restart!
       if (canReachService() && validLease(options.nativeSyncSession) && isSidebarPageSurface()) {
         await connectToService({ mintIfNeeded: false });
         return;
       }
 
-      // 3) On the sidebar page (never on a hidden startup panel!), auto-connect once so
-      // the user lands straight into the unified page with accounts & modes ready.
       if (canReachService() && isSidebarPageSurface() && !new URL(location.href).searchParams.has("_sync")) {
         await connectToService({ mintIfNeeded: true });
         return;
