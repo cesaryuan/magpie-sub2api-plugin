@@ -853,6 +853,11 @@
         out[f] = Number(n.toFixed(d));
       }
     }
+    // Preserve the former value for resetting cards that predate rate tracking.
+    if (!Object.prototype.hasOwnProperty.call(out, "topUpRate") &&
+        typeof raw.resetTopUpRate === "number" && raw.resetTopUpRate > 0 && raw.resetTopUpRate <= 1000) {
+      out.resetTopUpRate = raw.resetTopUpRate;
+    }
     for (const f of ["nameTemplate", "contexts", "proxy", "balancePath", "catalog"]) {
       if (!Object.prototype.hasOwnProperty.call(raw, f) || typeof raw[f] !== "string") continue;
       const clean = raw[f].replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 512);
@@ -1242,6 +1247,14 @@
     if (Object.prototype.hasOwnProperty.call(current, "topUpRate")) return current;
     if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0 || rate > 1000) return current;
     return sanitizeNativeConfig({ ...current, topUpRate: Number(rate.toFixed(4)) });
+  }
+
+  /** Record a removed recharge default so older native cards can clear that value on sync. */
+  function nativeDefaultsWithRateReset(previous, next) {
+    const cleaned = sanitizeNativeConfig(next);
+    if (Object.prototype.hasOwnProperty.call(cleaned, "topUpRate")) return cleaned;
+    const formerRate = previous?.topUpRate ?? previous?.resetTopUpRate;
+    return sanitizeNativeConfig({ ...cleaned, resetTopUpRate: formerRate });
   }
 
   function monogramOf(title, host) {
@@ -2801,7 +2814,7 @@
 
   async function persistGlobalNativeDefaults(nextDefaults) {
     const dict = t();
-    const cleaned = sanitizeNativeConfig(nextDefaults);
+    const cleaned = nativeDefaultsWithRateReset(options.nativeDefaults, nextDefaults);
     const { nativeDefaults: _old, ...rest } = options;
     if (isOnServiceOrigin() && serviceKey) {
       rest.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
@@ -2830,7 +2843,7 @@
 
   async function persistSiteNativeDefaults(row, nextDefaults) {
     const dict = t();
-    const cleaned = sanitizeNativeConfig(nextDefaults);
+    const cleaned = nativeDefaultsWithRateReset(row._saved?.nativeDefaults, nextDefaults);
     row.nativeDefaults = cleaned;
     if (Object.prototype.hasOwnProperty.call(cleaned, "topUpRate")) {
       pendingAutoTopUpKeys.delete(row._key);
@@ -2910,7 +2923,7 @@
       rowKey: row ? row._key : "",
       title: row ? (row.name.trim() || siteHostOf(row.site) || dict.unnamed) : "",
       draft: JSON.parse(JSON.stringify(initial)),
-      touched: new Set(Object.keys(initial)),
+      touched: new Set(Object.keys(initial).filter((field) => field in NATIVE_FIELD_DEFAULTS)),
       rawText: {
         nameTemplate: eff("nameTemplate") || "",
         contexts: eff("contexts") || "",

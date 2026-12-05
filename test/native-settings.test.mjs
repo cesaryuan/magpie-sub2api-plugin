@@ -1440,6 +1440,66 @@ test("native group and merged cards derive Magpie priceRate and keyPriceRates sa
   assert.deepEqual(after3.keyPriceRates, { [idB]: 1.8, [idC]: 0.9, [idD]: 0.6 })
 })
 
+test("sync updates a positive recharge rate and removes it when the setting returns to the default", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  const key = { ...GROUP_ONE, rateMultiplier: 0.5 }
+  let knownCards
+
+  /** Apply a provider sync and read the actual stored card. */
+  function sync(site, { legacyReset = false } = {}) {
+    const tracked = legacyReset ? { groups: knownCards.groups } : knownCards
+    const plan = planNativeProviders({ ...spec, keys: [key], knownCards: tracked, nativeConfig: { site } })
+    applyNativeProviders(configDir, plan)
+    knownCards = plan.nativeCards
+    return JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
+  }
+
+  assert.equal(sync({ topUpRate: 0.1 }).priceRate, 0.05)
+  const updated = sync({ topUpRate: 0.2 })
+  assert.equal(updated.topUpRate, 0.2)
+  assert.equal(updated.priceRate, 0.1)
+  const cleared = sync({})
+  assert.equal(cleared.topUpRate, undefined)
+  assert.equal(cleared.priceRate, 0.5)
+
+  sync({ topUpRate: 0.3 })
+  const legacy = sync({ resetTopUpRate: 0.3 }, { legacyReset: true })
+  assert.equal(legacy.topUpRate, undefined)
+  assert.equal(legacy.priceRate, 0.5)
+
+  sync({ topUpRate: 0.1 })
+  fs.writeFileSync(file, JSON.stringify({ providers: [{ ...updated, topUpRate: 0.4, priceRate: 0.42 }] }))
+  const manual = sync({})
+  assert.equal(manual.topUpRate, 0.4)
+  assert.equal(manual.priceRate, 0.42)
+})
+
+test("sync enables a previously disabled model catalog and preserves user picks in list mode", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  const options = { ...spec, keys: [GROUP_ONE] }
+  const initial = planNativeProviders({ ...options, nativeConfig: { site: { modelSelection: "none" } } })
+  applyNativeProviders(configDir, initial)
+  const catalog = ["chosen-model", "another-model"]
+  const enabled = planNativeProviders({
+    ...options, knownCards: initial.nativeCards, nativeConfig: { site: { modelSelection: "all" } },
+    modelsByTarget: new Map([["group:1", catalog]]),
+  })
+  applyNativeProviders(configDir, enabled)
+  const data = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.equal(data.providers[0].noModels, undefined)
+  assert.deepEqual(data.providers[0].models, catalog)
+  data.providers[0].models = ["chosen-model"]
+  fs.writeFileSync(file, JSON.stringify(data))
+
+  for (let sync = 0; sync < 2; sync++) {
+    const list = planNativeProviders({ ...options, knownCards: enabled.nativeCards, nativeConfig: { site: { modelSelection: "list" } } })
+    applyNativeProviders(configDir, list)
+    const [saved] = JSON.parse(fs.readFileSync(file, "utf8")).providers
+    assert.deepEqual(saved.models, ["chosen-model"])
+    assert.deepEqual(saved.pickedFrom, catalog)
+  }
+})
+
 test("parsePaymentRechargeRate, readSiteRechargeRate, and POST /api/site-recharge-rate read balance_recharge_multiplier safely", async (t) => {
   assert.deepEqual(parsePaymentRechargeRate({ balance_recharge_multiplier: 14.2857 }), {
     ok: true, multiplier: 14.2857, topUpRate: 0.07,

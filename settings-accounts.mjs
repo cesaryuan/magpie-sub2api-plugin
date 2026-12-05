@@ -69,6 +69,7 @@ export function createAccountSettings({
   /** Collect persisted native card IDs for one account from its stored auth entries. */
   function knownCardsFor(entries) {
     const groups = {}
+    const topUpRates = {}
     let siteCard = ""
     for (const entry of entries ?? []) {
       const saved = meta(entry.auth, "nativeCards")
@@ -79,9 +80,18 @@ export function createAccountSettings({
           if (typeof v === "string" && v && !groups[k]) groups[k] = v
         }
       }
+      if (saved.topUpRates && typeof saved.topUpRates === "object") {
+        for (const [id, rate] of Object.entries(saved.topUpRates)) {
+          if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) topUpRates[id] = rate
+        }
+      }
     }
     if (!siteCard && !Object.keys(groups).length) return null
-    return { ...(siteCard ? { site: siteCard } : {}), ...(Object.keys(groups).length ? { groups } : {}) }
+    return {
+      ...(siteCard ? { site: siteCard } : {}),
+      ...(Object.keys(groups).length ? { groups } : {}),
+      ...(Object.keys(topUpRates).length ? { topUpRates } : {}),
+    }
   }
 
   /** Collect tracked native card IDs owned by every OTHER account so IDs never collide or cross-match. */

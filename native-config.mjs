@@ -230,6 +230,9 @@ export function sanitizeNativeConfig(raw) {
     const val = sanitizeDecimal(raw[field], min, max, decimals)
     if (val !== undefined) out[field] = val
   }
+  // Keep the former default so cards created before rate tracking can apply a settings reset.
+  const resetRate = sanitizeDecimal(raw.resetTopUpRate, 0, 1000, 4)
+  if (resetRate > 0 && !own(out, "topUpRate")) out.resetTopUpRate = resetRate
   for (const field of STRING_FIELDS) {
     if (!own(raw, field)) continue
     if (typeof raw[field] === "string") {
@@ -264,11 +267,12 @@ export function sanitizeNativeConfig(raw) {
  *   - explicit: keys explicitly configured by the user in global or site config
  */
 export function resolveNativeConfig(globalConfig, siteConfig) {
-  const g = sanitizeNativeConfig(globalConfig)
-  const s = sanitizeNativeConfig(siteConfig)
+  const { resetTopUpRate: globalReset, ...g } = sanitizeNativeConfig(globalConfig)
+  const { resetTopUpRate: siteReset, ...s } = sanitizeNativeConfig(siteConfig)
   const explicitKeys = new Set([...Object.keys(g), ...Object.keys(s)])
   const effective = { ...BUILTIN_NATIVE_DEFAULTS, ...g, ...s }
-  return { effective, explicitKeys }
+  const resetTopUpRates = [siteReset, globalReset].filter((rate) => rate > 0)
+  return { effective, explicitKeys, resetTopUpRates }
 }
 
 function setOrDeleteBool(provider, field, value) {
@@ -295,55 +299,23 @@ function setOrDeletePositiveNumber(provider, field, value, allowZero = false) {
  * - For existing cards (`isNew = false`), only fields explicitly configured in global/site config are updated,
  *   preserving manual edits the user made in Magpie for untouched fields.
  */
-export function applyNativeConfigToProvider(provider, { effective, explicitKeys }, { isNew = false, fetchedModels = null, site = "" } = {}) {
+export function applyNativeConfigToProvider(provider, { effective, explicitKeys }, {
+  isNew = false, fetchedModels = null, site = "", resetTopUpRate = false,
+} = {}) {
   const shouldApply = (field) => isNew || explicitKeys.has(field)
 
-  // Model selection mode & default select-all models
+  // Mode changes must clear the old mode's flags while preserving explicit picks in list mode.
   const mode = effective.modelSelection || "all"
-  if (isNew) {
-    delete provider.models
-    delete provider.pickedFrom
+  if (shouldApply("modelSelection")) {
     delete provider.noModels
     delete provider.bestInFamily
     delete provider.freeOnly
-    if (mode === "none") {
-      provider.noModels = true
-    } else if (mode === "best") {
-      provider.bestInFamily = true
-    } else if (mode === "free") {
-      provider.freeOnly = true
-    } else if (mode === "all" && Array.isArray(fetchedModels) && fetchedModels.length) {
-      provider.models = [...fetchedModels]
-      provider.pickedFrom = [...fetchedModels]
-    }
-  } else if (explicitKeys.has("modelSelection")) {
-    if (mode === "none") {
+    if (mode === "none" || mode === "best" || mode === "free") {
       delete provider.models
       delete provider.pickedFrom
-      delete provider.bestInFamily
-      delete provider.freeOnly
-      provider.noModels = true
-    } else if (mode === "best") {
-      delete provider.models
-      delete provider.pickedFrom
-      delete provider.noModels
-      delete provider.freeOnly
-      provider.bestInFamily = true
-    } else if (mode === "free") {
-      delete provider.models
-      delete provider.pickedFrom
-      delete provider.noModels
-      delete provider.bestInFamily
-      provider.freeOnly = true
-    } else if (mode === "list") {
-      delete provider.models
-      delete provider.pickedFrom
-      delete provider.noModels
-      delete provider.bestInFamily
-      delete provider.freeOnly
-    } else if (mode === "all" && Array.isArray(fetchedModels) && fetchedModels.length && !provider.models?.length && !provider.noModels) {
-      delete provider.bestInFamily
-      delete provider.freeOnly
+      const flag = mode === "none" ? "noModels" : mode === "best" ? "bestInFamily" : "freeOnly"
+      provider[flag] = true
+    } else if (mode === "all" && fetchedModels?.length && !provider.models?.length) {
       provider.models = [...fetchedModels]
       provider.pickedFrom = [...fetchedModels]
     }
@@ -390,7 +362,7 @@ export function applyNativeConfigToProvider(provider, { effective, explicitKeys 
     setOrDeletePositiveNumber(provider, "priceRate", effective.priceRate, false)
   }
 
-  if (shouldApply("topUpRate")) {
+  if (shouldApply("topUpRate") || resetTopUpRate) {
     setOrDeletePositiveNumber(provider, "topUpRate", effective.topUpRate, false)
     if (!provider.topUpRate) delete provider.rateReadHours
   }

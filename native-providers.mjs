@@ -27,11 +27,8 @@ function roundPriceRate(value) {
 }
 
 /** Resolve automatic Magpie priceRate / keyPriceRates from Sub2API key/group rate multipliers. */
-function resolveAutoRates(mode, members, resolvedConfig) {
+function resolveAutoRates(mode, members, resolvedConfig, topUpRate) {
   const manualPriceRate = typeof resolvedConfig.effective.priceRate === "number" && resolvedConfig.effective.priceRate > 0
-  const topUpRate = typeof resolvedConfig.effective.topUpRate === "number" && resolvedConfig.effective.topUpRate > 0
-    ? resolvedConfig.effective.topUpRate
-    : 0
 
   const rawKeyRates = {}
   const distinctRates = new Set()
@@ -107,9 +104,8 @@ function syncAutoRatesOnProvider(provider, { isNew, resolvedConfig, autoRates, p
     return
   }
 
-  const topUpTouched = resolvedConfig.explicitKeys.has("topUpRate")
-  if (priorTopUpRate === 0 && nextTopUpRate > 0 && topUpTouched) {
-    if (provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
+  if (priorTopUpRate !== nextTopUpRate && nextTopUpRate > 0) {
+    if (priorTopUpRate === 0 && provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
       const nextMap = {}
       for (const [kid, val] of Object.entries(provider.keyPriceRates)) {
         if (autoRates.rawKeyRates[kid] !== val) nextMap[kid] = val
@@ -117,14 +113,16 @@ function syncAutoRatesOnProvider(provider, { isNew, resolvedConfig, autoRates, p
       if (Object.keys(nextMap).length) provider.keyPriceRates = nextMap
       else delete provider.keyPriceRates
     }
-    if (autoRates.rawGroupRate !== null && (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate))) {
+    // Recalculate an existing automatic rate when a positive recharge rate changes.
+    if (autoRates.rawGroupRate !== null &&
+        (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate * (priorTopUpRate || 1)))) {
       if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
       else delete provider.priceRate
     }
     return
   }
 
-  if (priorTopUpRate > 0 && nextTopUpRate === 0 && topUpTouched) {
+  if (priorTopUpRate > 0 && nextTopUpRate === 0) {
     if (autoRates.rawGroupRate !== null && (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate * priorTopUpRate))) {
       if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
       else delete provider.priceRate
@@ -589,7 +587,6 @@ export function planNativeProviders({
         keySlugs,
         name: targetCardName(nameTemplate, groupTemplateVars(name, group, members, identity)),
         keys: members,
-        autoRates: resolveAutoRates("group", members, resolvedConfig),
         fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
       })
     }
@@ -603,13 +600,13 @@ export function planNativeProviders({
       keySlugs: null,
       name: targetCardName(nameTemplate, { site: name, account: identity || "" }),
       keys,
-      autoRates: resolveAutoRates("site", keys, resolvedConfig),
       fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
     })
   }
 
   const matchedRecords = new Set()
   const nextKnownGroups = {}
+  const nextTopUpRates = {}
   let nextKnownSite = ""
   const picture = inlineIcon(icon)
   let addedNative = false
@@ -665,9 +662,8 @@ export function planNativeProviders({
       const activeKeyIds = new Set(
         [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
       )
-      syncAutoRatesOnProvider(provider, {
-        isNew: true, resolvedConfig, autoRates: target.autoRates, priorTopUpRate: 0, activeKeyIds,
-      })
+      const autoRates = resolveAutoRates(target.mode, target.keys, resolvedConfig, provider.topUpRate || 0)
+      syncAutoRatesOnProvider(provider, { isNew: true, resolvedConfig, autoRates, priorTopUpRate: 0, activeKeyIds })
       data.providers.push(provider)
       changes.created.push(card(provider))
       addedNative = true
@@ -700,21 +696,27 @@ export function planNativeProviders({
         provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
       }
       replaceKeys(provider, target.keys)
+      const previousManagedRate = knownCards?.topUpRates?.[old.id] ?? knownCards?.topUpRates?.[record.matchedId]
+      const resetTopUpRate = priorTopUpRate > 0 && (
+        priorTopUpRate === previousManagedRate || resolvedConfig.resetTopUpRates?.includes(priorTopUpRate)
+      )
       applyNativeConfigToProvider(provider, resolvedConfig, {
-        isNew: false, fetchedModels: target.fetchedModels, site,
+        isNew: false, fetchedModels: target.fetchedModels, site, resetTopUpRate,
       })
       const activeKeyIds = new Set(
         [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
       )
-      syncAutoRatesOnProvider(provider, {
-        isNew: false, resolvedConfig, autoRates: target.autoRates, priorTopUpRate, activeKeyIds,
-      })
+      const autoRates = resolveAutoRates(target.mode, target.keys, resolvedConfig, provider.topUpRate || 0)
+      syncAutoRatesOnProvider(provider, { isNew: false, resolvedConfig, autoRates, priorTopUpRate, activeKeyIds })
       if (Object.keys({ ...old, ...provider })
         .some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
         changes.updated.push(card(provider))
       }
     }
 
+    if (resolvedConfig.explicitKeys.has("topUpRate") && provider.topUpRate > 0) {
+      nextTopUpRates[provider.id] = provider.topUpRate
+    }
     if (target.mode === "site") nextKnownSite = provider.id
     else nextKnownGroups[target.targetKey] = provider.id
   }
@@ -722,15 +724,13 @@ export function planNativeProviders({
   for (const record of records) {
     if (matchedRecords.has(record)) continue
     const { provider, mode: previousMode } = record
-    if (!exclusive && previousMode !== mode) {
+    const keepCard = previousMode === mode ? !prune : !exclusive
+    if (keepCard) {
+      const managedRate = knownCards?.topUpRates?.[provider.id] ?? knownCards?.topUpRates?.[record.matchedId]
+      if (managedRate > 0) nextTopUpRates[provider.id] = managedRate
       if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
       else if (previousMode === "group" && record.groupKey) nextKnownGroups[record.groupKey] = provider.id
-      continue
-    }
-    if (!prune && previousMode === mode) {
-      if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
-      else if (previousMode === "group" && record.groupKey) nextKnownGroups[record.groupKey] = provider.id
-      if (!provider.key && !provider.keys?.length) continue
+      if (previousMode !== mode || (!provider.key && !provider.keys?.length)) continue
       replaceKeys(provider, [])
       changes.updated.push({ ...card(provider), cleared: true })
       continue
@@ -767,6 +767,7 @@ export function planNativeProviders({
   const nativeCards = {}
   if (nextKnownSite) nativeCards.site = nextKnownSite
   if (Object.keys(nextKnownGroups).length) nativeCards.groups = nextKnownGroups
+  if (Object.keys(nextTopUpRates).length) nativeCards.topUpRates = nextTopUpRates
 
   return {
     file, bytes, data, history, references, picture: addedNative ? picture : null, changes,
