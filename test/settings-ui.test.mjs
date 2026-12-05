@@ -93,8 +93,6 @@ test('ui/settings.html complies with Magpie sandbox CSP and unified single-page 
   assert.ok(appCode.includes('accountDisplayText'));
   assert.ok(appCode.includes('shouldAutoProbeTopUpRate'));
   assert.ok(appCode.includes('applyAutoTopUpRate'));
-  assert.ok(appCode.includes('pendingAutoTopUpKeys'));
-  assert.ok(appCode.includes('autoReadTopUpRate'));
   assert.ok(appCode.includes('ed-badge'));
   assert.ok(appCode.includes('is-modified'));
   assert.ok(appCode.includes('is-site'));
@@ -375,6 +373,13 @@ function loadSiteActions({ storage, service = false, fetch = async () => { throw
       rows: () => rows,
       addDraft(site) { rows.push(makeRow({ site, isDraft: true })); },
       saveSingleRow, confirmDeleteRow, moveRowTo, toggleSiteDisabled, applyPendingPlan,
+      signIn(row) {
+        Object.assign(getSignInDraft(row._key), { email: 'fixture@example.test', password: 'fixture-' + 'password' });
+        const [slotId] = computeProviderIds([row]);
+        const drawer = createSignInDrawer({ drawerKey: row._key, slotId, fixedSite: row.site, dict: t() });
+        const footer = drawer.children.at(-1);
+        footer.children.at(-1).children.at(-1).click();
+      },
     };
   })();
   `;
@@ -430,6 +435,40 @@ test('disabling keeps the site enabled until the account service confirms provid
   await connected.applyPendingPlan();
   assert.equal(active, false);
   assert.equal(storage.options.sites[0].disabled, true);
+});
+
+test('saving a site probes its normalized URL and first login retries after opening a fresh page', async () => {
+  const storage = { options: {} };
+  const site = 'https://relay.example.test/prefix';
+  const probes = [];
+  const saved = loadSiteActions({
+    storage, service: true,
+    /** Keep the rate unavailable until after sign-in. */
+    async fetch(url, init) {
+      if (url.pathname === '/api/accounts') return Response.json({ accounts: [] });
+      probes.push({ path: url.pathname, site: JSON.parse(init.body).site });
+      return Response.json({ ok: false, reason: 'sign_in_required' });
+    },
+  });
+  await saved.load();
+  saved.addDraft(site + '/');
+  await saved.saveSingleRow(saved.rows()[0]);
+  assert.deepEqual(probes, [{ path: '/api/site-recharge-rate', site }]);
+
+  const requests = [];
+  const reopened = loadSiteActions({
+    storage, service: true,
+    /** Capture the sign-in form's preview request. */
+    async fetch(url, init) {
+      requests.push({ path: url.pathname, payload: JSON.parse(init.body) });
+      return Response.json({ changes: {} });
+    },
+  });
+  await reopened.load();
+  reopened.signIn(reopened.rows()[0]);
+  assert.equal(requests[0]?.path, '/api/preview');
+  assert.equal(requests[0]?.payload.site, site);
+  assert.equal(requests[0]?.payload.autoReadTopUpRate, true);
 });
 
 test('reordering and deleting saved sites preserve edits and drafts in the current page', async () => {

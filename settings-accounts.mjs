@@ -749,8 +749,30 @@ export function createAccountSettings({
     if (result.keys.length === 0 && (switching || !source || mode === "plugin")) {
       throw new Error("站点没有可用 Key，无法创建目标供应商")
     }
-    let siteName = cleanSiteName(meta(result.auth, "siteName"))
-    let icon = validateIconValue(slot?.icon) || validateIconValue(meta(result.auth, "siteIcon"))
+    let sessionAuth = result.auth
+    let autoTopUpRate = null
+    if (
+      autoReadTopUpRate === true &&
+      !source &&
+      slot?.site &&
+      !Object.prototype.hasOwnProperty.call(slot.nativeDefaults || {}, "topUpRate") &&
+      typeof readRechargeRate === "function"
+    ) {
+      try {
+        const timeoutSig = AbortSignal.timeout(3_500)
+        const rateSig = typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeoutSig]) : timeoutSig
+        const rateRes = await readRechargeRate(sessionAuth, {
+          signal: rateSig,
+          /** Keep any rotated tokens in the preview's session until the user confirms it. */
+          save(updated) { sessionAuth = updated },
+        })
+        if (rateRes?.ok && typeof rateRes.topUpRate === "number" && Number.isFinite(rateRes.topUpRate) && rateRes.topUpRate > 0) {
+          autoTopUpRate = rateRes.topUpRate
+        }
+      } catch {}
+    }
+    let siteName = cleanSiteName(meta(sessionAuth, "siteName"))
+    let icon = validateIconValue(slot?.icon) || validateIconValue(meta(sessionAuth, "siteIcon"))
     if (typeof readCachedSiteMeta === "function" && (!siteName || !icon)) {
       const cached = readCachedSiteMeta(site)
       siteName ||= cleanSiteName(cached.siteName)
@@ -767,12 +789,12 @@ export function createAccountSettings({
       if (inlined) icon = inlined
     }
     const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
-    const metadata = { ...result.auth.metadata, site, loginEmail: email, sub2apiMode: mode,
+    const metadata = { ...sessionAuth.metadata, site, loginEmail: email, sub2apiMode: mode,
       ...(slot ? { sub2apiSlot: slot.id } : {}),
       ...(siteName ? { siteName } : {}),
       ...(icon ? { siteIcon: compactPersistedIcon(icon) } : {}) }
     if (!slot) delete metadata.sub2apiSlot
-    const next = { ...result.auth, metadata }
+    const next = { ...sessionAuth, metadata }
     if (mode === "plugin") {
       Object.assign(next, makePluginAuth(next, result.keys, result.selected, email))
     } else {
@@ -797,27 +819,10 @@ export function createAccountSettings({
 
     const keysWithProtocol = result.keys.map((key) => {
       const protocols = typeof nativeProtocols === "function"
-        ? nativeProtocols(result.auth, key)
-        : [nativeProtocol(result.auth, key)]
+        ? nativeProtocols(sessionAuth, key)
+        : [nativeProtocol(sessionAuth, key)]
       return { ...key, protocol: protocols[0], ...(protocols.length > 1 ? { protocols } : {}) }
     })
-    let autoTopUpRate = null
-    if (
-      autoReadTopUpRate === true &&
-      !source &&
-      slot?.site &&
-      !Object.prototype.hasOwnProperty.call(slot.nativeDefaults || {}, "topUpRate") &&
-      typeof readRechargeRate === "function"
-    ) {
-      try {
-        const timeoutSig = AbortSignal.timeout(3_500)
-        const rateSig = typeof AbortSignal?.any === "function" ? AbortSignal.any([signal, timeoutSig]) : timeoutSig
-        const rateRes = await readRechargeRate(result.auth, { signal: rateSig })
-        if (rateRes?.ok && typeof rateRes.topUpRate === "number" && Number.isFinite(rateRes.topUpRate) && rateRes.topUpRate > 0) {
-          autoTopUpRate = rateRes.topUpRate
-        }
-      } catch {}
-    }
     const effectiveSlotDefaults = autoTopUpRate
       ? { ...(slot?.nativeDefaults || {}), topUpRate: autoTopUpRate }
       : slot?.nativeDefaults

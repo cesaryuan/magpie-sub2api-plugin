@@ -1050,6 +1050,7 @@
       icon: String(row.icon || "").trim(),
       autoIcon: row.autoIcon !== false,
       disabled: Boolean(row.disabled),
+      autoReadTopUpRate: row.autoReadTopUpRate !== false,
       nativeDefaults: sanitizeNativeConfig(row.nativeDefaults),
     };
   }
@@ -1066,6 +1067,7 @@
       cur.icon !== prev.icon ||
       cur.autoIcon !== prev.autoIcon ||
       cur.disabled !== prev.disabled ||
+      cur.autoReadTopUpRate !== prev.autoReadTopUpRate ||
       !nativeValuesEqual(cur.nativeDefaults, prev.nativeDefaults)
     );
   }
@@ -1101,7 +1103,10 @@
     });
   }
 
-  function makeRow({ id = "", name = "", site = "", icon = "", autoIcon = true, disabled = false, nativeDefaults = {}, isDraft = false }) {
+  function makeRow({
+    id = "", name = "", site = "", icon = "", autoIcon = true, disabled = false,
+    nativeDefaults = {}, autoReadTopUpRate = true, isDraft = false,
+  }) {
     const row = {
       _key: "r" + (nextRowKey++),
       id,
@@ -1110,6 +1115,7 @@
       icon,
       autoIcon: autoIcon !== false,
       disabled: Boolean(disabled),
+      autoReadTopUpRate: autoReadTopUpRate !== false,
       nativeDefaults: sanitizeNativeConfig(nativeDefaults),
       isDraft,
       open: isDraft,
@@ -1156,6 +1162,7 @@
           icon,
           autoIcon: item.autoIcon !== false,
           disabled: item.disabled === true,
+          autoReadTopUpRate: item.autoReadTopUpRate,
           nativeDefaults: item.nativeDefaults,
         }));
       }
@@ -1186,6 +1193,7 @@
       if (row.autoIcon === false) entry.autoIcon = false;
       if (row.disabled === true) entry.disabled = true;
       const nd = sanitizeNativeConfig(row.nativeDefaults);
+      if (row.autoReadTopUpRate === false) entry.autoReadTopUpRate = false;
       if (Object.keys(nd).length) entry.nativeDefaults = nd;
       sites.push(entry);
     }
@@ -1195,15 +1203,16 @@
   function validateRow(row, t) {
     const err = {};
     const site = String(row.site || "").trim();
+    const siteCheck = validateSiteUrl(site);
     if (!site) {
       err.site = t.errSiteRequired;
-    } else if (!validateSiteUrl(site).ok) {
+    } else if (!siteCheck.ok) {
       err.site = t.errUrl;
     }
     if (row.icon && !validateIconUrl(row.icon)) {
       err.icon = t.errIcon;
     }
-    return { ok: !err.site && !err.icon, errors: err };
+    return { ok: !err.site && !err.icon, errors: err, normalized: siteCheck.ok ? siteCheck.normalized : "" };
   }
 
   function validateRows(rows, t) {
@@ -1329,7 +1338,6 @@
   let options = {};
   let rows = [];
   let rowErrors = new Map();
-  const pendingAutoTopUpKeys = new Set();
   let activeProviders = new Map();
   let savingKey = "";
   let globalBusy = false;
@@ -1801,6 +1809,9 @@
     rowErrors.delete(row._key);
 
     const shouldProbe = shouldAutoProbeTopUpRate(row);
+    const previousDefaults = row.nativeDefaults;
+    const previousAutoRead = row.autoReadTopUpRate;
+    if (row._saved?.site !== check.normalized) row.autoReadTopUpRate = true;
     let autoTopUpRate = null;
     let probeReason = "";
     if (shouldProbe && isOnServiceOrigin() && check.normalized) {
@@ -1821,23 +1832,22 @@
       } catch {}
     }
 
+    // First login probes whenever the rate is unset, including older saved sites with no retry flag.
+    if (shouldProbe && probeReason === "payment_disabled") row.autoReadTopUpRate = false;
     const commitRows = buildCommitRows(rows, row._key);
     const ok = await persistSiteRows(commitRows, {
       successMessage: autoTopUpRate ? dict.savedWithTopUpRate(autoTopUpRate) : dict.saved,
       savedKey: row._key,
     });
-    if (ok && shouldProbe) {
-      if (autoTopUpRate || probeReason === "payment_disabled") {
-        pendingAutoTopUpKeys.delete(row._key);
-      } else {
-        pendingAutoTopUpKeys.add(row._key);
-      }
+    if (!ok) {
+      row.nativeDefaults = previousDefaults;
+      row.autoReadTopUpRate = previousAutoRead;
+      render();
     }
   }
 
   function discardSingleRow(row) {
     rowErrors.delete(row._key);
-    pendingAutoTopUpKeys.delete(row._key);
     setNotice("", "");
     if (row.isDraft || !row._saved) {
       rows = rows.filter((r) => r._key !== row._key);
@@ -1848,6 +1858,7 @@
       row.icon = row._saved.icon;
       row.autoIcon = row._saved.autoIcon;
       row.disabled = row._saved.disabled;
+      row.autoReadTopUpRate = row._saved.autoReadTopUpRate;
       row.nativeDefaults = sanitizeNativeConfig(row._saved.nativeDefaults);
       row.confirmDelete = false;
     }
@@ -2009,7 +2020,6 @@
 
   async function confirmDeleteRow(row) {
     rowErrors.delete(row._key);
-    pendingAutoTopUpKeys.delete(row._key);
     setNotice("", "");
     if (row.isDraft) {
       rows = rows.filter((r) => r._key !== row._key);
@@ -2173,32 +2183,26 @@
         }, 1500);
       } else {
         balanceMap.delete(appliedAccount);
-        if (autoTopUpRowKey) pendingAutoTopUpKeys.delete(autoTopUpRowKey);
         let autoSaved = false;
         if (autoTopUpRowKey && autoTopUpRate) {
           const targetRow = rows.find((r) => r._key === autoTopUpRowKey && !r.isDraft && r._saved);
           if (targetRow && !Object.prototype.hasOwnProperty.call(targetRow.nativeDefaults || {}, "topUpRate")) {
             const prevDefaults = targetRow.nativeDefaults;
             const nextDefaults = applyAutoTopUpRate(targetRow._saved.nativeDefaults, autoTopUpRate);
-            targetRow.nativeDefaults = nextDefaults;
+            targetRow.nativeDefaults = applyAutoTopUpRate(targetRow.nativeDefaults, autoTopUpRate);
             const commitRows = rows
               .filter((r) => !r.isDraft && r._saved)
               .map((r) => ({
-                ...r,
-                id: r._saved.id,
-                name: r._saved.name,
-                site: r._saved.site,
-                icon: r._saved.icon,
-                autoIcon: r._saved.autoIcon,
-                disabled: r._saved.disabled,
+                ...savedSiteRow(r),
                 nativeDefaults: r._key === targetRow._key ? nextDefaults : r._saved.nativeDefaults,
               }));
             autoSaved = await persistSiteRows(commitRows, {
               successMessage: dict.applySuccessWithTopUpRate(autoTopUpRate),
-              savedKey: targetRow._key,
               silentError: true,
             });
-            if (!autoSaved) targetRow.nativeDefaults = prevDefaults;
+            if (!autoSaved) {
+              targetRow.nativeDefaults = prevDefaults;
+            }
           }
         }
         if (!autoSaved) {
@@ -2739,8 +2743,7 @@
     submitBtn.addEventListener("click", () => {
       const ownerRow = rows.find((r) => r._key === drawerKey);
       const wantsAutoTopUp = Boolean(
-        pendingAutoTopUpKeys.has(drawerKey) &&
-        ownerRow &&
+        ownerRow?._saved?.autoReadTopUpRate &&
         !Object.prototype.hasOwnProperty.call(ownerRow.nativeDefaults || {}, "topUpRate")
       );
       const payload = {
@@ -2814,9 +2817,6 @@
     const previousDefaults = row.nativeDefaults;
     const cleaned = nativeDefaultsWithRateReset(row._saved?.nativeDefaults, nextDefaults);
     row.nativeDefaults = cleaned;
-    if (Object.prototype.hasOwnProperty.call(cleaned, "topUpRate")) {
-      pendingAutoTopUpKeys.delete(row._key);
-    }
     if (row.isDraft || !row._saved) {
       setNotice("info", dict.nativeDraftUpdated);
       render();

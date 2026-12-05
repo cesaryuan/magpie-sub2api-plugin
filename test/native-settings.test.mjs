@@ -1672,6 +1672,9 @@ test("autoReadTopUpRate probes recharge rate on first login and ignores failures
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (input, init = {}) => {
     const url = input instanceof Request ? input.url : String(input)
+    if (url === siteAuto + "/api/v1/auth/me") {
+      return Response.json({ code: 0, data: { email: "user@example.test" } })
+    }
     if (url.endsWith("/api/v1/auth/login")) {
       const body = JSON.parse(init.body)
       return new Response(JSON.stringify({
@@ -1718,6 +1721,27 @@ test("autoReadTopUpRate probes recharge rate on first login and ignores failures
       rateCalls.push({ site: typeof target === "string" ? target : target?.metadata?.site, hasSignal: opts?.signal instanceof AbortSignal })
       if (failMode === "throw") throw new Error("boom")
       if (failMode === "unsupported") return { ok: false, reason: "unsupported" }
+      if (target?.metadata?.site === siteAuto) {
+        return readSiteRechargeRate(target, {
+          ...opts,
+          /** Exercise a rotation during checkout before falling back to the payment config. */
+          async fetchImpl(url, init) {
+            const route = new URL(url).pathname
+            const bearer = new Headers(init.headers).get("authorization")
+            if (route === "/api/v1/auth/refresh") {
+              assert.equal(JSON.parse(init.body).refresh_token, "fixture-before-refresh")
+              return Response.json({ code: 0, data: {
+                access_token: "fixture-current-access", refresh_token: "fixture-current-refresh", expires_in: 3600,
+              } })
+            }
+            if (bearer !== "Bearer fixture-current-access") return Response.json({ code: 401 }, { status: 401 })
+            if (route === "/api/v1/payment/config") {
+              return Response.json({ code: 0, data: { balance_recharge_multiplier: 12.5 } })
+            }
+            return Response.json({ code: 404 }, { status: 404 })
+          },
+        })
+      }
       return { ok: true, multiplier: 12.5, topUpRate: 0.08, currency: "CNY", source: "checkout-info" }
     },
     nativeProtocol(_a, k) { return k.protocol },
@@ -1753,9 +1777,8 @@ test("autoReadTopUpRate probes recharge rate on first login and ignores failures
       account: "",
       slot: "sub2api-auto",
       site: siteAuto,
-      method: "password",
-      email: "user@example.test",
-      password: "pw",
+      method: "token",
+      token: JSON.stringify({ auth_token: "fixture-before-access", refresh_token: "fixture-before-refresh" }),
       mode: "group",
       prune: false,
       autoReadTopUpRate: true,
@@ -1775,6 +1798,10 @@ test("autoReadTopUpRate probes recharge rate on first login and ignores failures
   const autoProviders = readProviders().filter((p) => String(p.anthropic || p.chat || p.modelsURL || "").startsWith(siteAuto))
   assert.equal(autoProviders.length, 1)
   assert.equal(autoProviders[0].topUpRate, 0.08)
+  const savedSessions = Object.values(JSON.parse(fs.readFileSync(authFile, "utf8")))
+  const savedLogin = savedSessions.find((session) => session.metadata.site === siteAuto)
+  assert.equal(savedLogin.metadata.accessToken, "fixture-current-access")
+  assert.equal(savedLogin.metadata.refreshToken, "fixture-current-refresh")
 
   // Non-fatal failure/unsupported path: preview & apply still succeed cleanly without topUpRate
   failMode = "throw"

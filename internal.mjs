@@ -1079,15 +1079,23 @@ export async function readSiteRechargeRate(siteOrAuth, opts = {}) {
     let current = siteOrAuth;
     const creds = credentials(current);
     const site = normalizeSite(creds.site);
+    const authenticatedOpts = {
+      ...scoped,
+      /** Carry a rotation into the next payment endpoint even if the retried request failed. */
+      async save(updated) {
+        current = updated;
+        await scoped.save?.(updated);
+      },
+    };
     const hitCheckout = await tryEndpoint(async () => {
-      const res = await authenticatedRequest(current, PAYMENT_CHECKOUT_INFO_PATH, scoped);
+      const res = await authenticatedRequest(current, PAYMENT_CHECKOUT_INFO_PATH, authenticatedOpts);
       current = res.auth;
       return res.data;
     }, 'checkout-info');
     if (hitCheckout) return hitCheckout;
 
     const hitConfig = await tryEndpoint(async () => {
-      const res = await authenticatedRequest(current, PAYMENT_CONFIG_PATH, scoped);
+      const res = await authenticatedRequest(current, PAYMENT_CONFIG_PATH, authenticatedOpts);
       current = res.auth;
       return res.data;
     }, 'payment-config');
