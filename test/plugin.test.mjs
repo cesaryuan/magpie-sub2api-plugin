@@ -704,6 +704,65 @@ test('loader uses the key encoded after the group when same-group keys list diff
   } finally { q.restore(); }
 });
 
+test('loader uses another key only when the model route confirms that key serves the model', async () => {
+  const { value } = await hooks();
+  const model = 'g1:k11/model-a';
+  const auth = {
+    key: MODEL_KEY_TWO,
+    metadata: {
+      site: SITE,
+      apiKeys: [{ id: 12, key: MODEL_KEY_TWO, platform: 'openai', groupId: 1, unlimited: true }],
+    },
+  };
+  const loader = await value.auth.loader(async () => auth);
+  const q = mockFetch(new Response('ok'));
+  /** Request a model whose original key was removed from its group. */
+  const request = () => loader.fetch(`${SITE}/v1/responses`, {
+    method: 'POST', body: JSON.stringify({ model }),
+  });
+  try {
+    const denied = await request();
+    assert.equal(denied.status, 404);
+    assert.equal(q.calls.length, 0);
+    auth.metadata.modelRoutes = {
+      [model]: { id: 'model-a', keys: ['11', '12'], npm: '@ai-sdk/openai' },
+    };
+    assert.equal(await (await request()).text(), 'ok');
+    assert.equal(q.calls[0].input.headers.get('authorization'), `Bearer ${MODEL_KEY_TWO}`);
+    assert.equal((await q.calls[0].input.json()).model, 'model-a');
+  } finally { q.restore(); }
+});
+
+test('loader uses the top-level model when a large JSON request includes a nested model field', async () => {
+  const { value } = await hooks();
+  const loader = await value.auth.loader(async () => ({
+    key: MODEL_KEY,
+    metadata: {
+      site: SITE,
+      apiKeys: [
+        { id: 11, key: MODEL_KEY, platform: 'openai', groupId: 1, unlimited: true },
+        { id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true },
+      ],
+    },
+  }));
+  const q = mockFetch(new Response('ok'));
+  const input = 'x'.repeat(2 * 1024 * 1024);
+  const metadata = { model: 'g1:k11/unrelated' };
+  try {
+    const response = await loader.fetch(`${SITE}/v1/responses`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ metadata, input, model: 'g2:k22/selected' }),
+    });
+    assert.equal(response.status, 200);
+    const sent = q.calls[0].input;
+    assert.equal(sent.headers.get('authorization'), `Bearer ${MODEL_KEY_TWO}`);
+    const body = await sent.json();
+    assert.deepEqual(body.metadata, metadata);
+    assert.equal(body.model, 'selected');
+    assert.equal(body.input.length, input.length);
+  } finally { q.restore(); }
+});
+
 test('loader supports legacy @sub2api suffix, slash-containing upstream ids and plain vendor/model ids', async () => {
   const { value } = await hooks();
   const auth = {

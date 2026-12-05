@@ -524,6 +524,9 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
       return { error: errorBody(404, "sub2api_model_protocol_mismatch", "该模型的 API 协议与账户中的分组不匹配") }
     }
     const candidates = resolveRouteKeys(auth, route.keys)
+      .filter((key) => !parsed?.strict || (parsed.kind === "g"
+        ? sameId(key.groupId, parsed.id)
+        : sameId(key.id, parsed.id)))
       .filter((key) => relaxForImage || keyMatchesProtocol(choice, key, npm, rawModel))
     if (candidates.length) return { key: candidates[0], apiId, raw: typeof route.id === "string" ? route.id : apiId }
   }
@@ -533,8 +536,11 @@ function selectRouteForRequest(auth, apiId, npm, opts = {}) {
       : keys.filter((key) => sameId(key.id, parsed.id))
     if (candidates.length || parsed.strict) {
       if (parsed.keyId) {
-        const preferred = candidates.find((key) => sameId(key.id, parsed.keyId))
-        if (preferred) candidates = [preferred, ...candidates.filter((key) => !sameId(key.id, parsed.keyId))]
+        // Without a discovered route, another key in this group may serve a different model list.
+        candidates = candidates.filter((key) => sameId(key.id, parsed.keyId))
+        if (!candidates.length) {
+          return { error: errorBody(404, "sub2api_model_key_unavailable", "该模型关联的 Key 已不可用，请刷新模型列表") }
+        }
       }
       const matching = !relaxForImage && npm
         ? candidates.filter((key) => keyMatchesProtocol(choice, key, npm, parsed.raw))
@@ -674,10 +680,7 @@ async function requestModelId(input, init) {
     else if (input instanceof Request && input.body) text = await input.clone().text()
   } catch { return undefined }
   if (typeof text !== "string" || !text) return undefined
-  if (text.length > 2 * 1024 * 1024) {
-    const match = /"model"\s*:\s*"([^"\\]{1,512})"/.exec(text)
-    return match ? match[1] : undefined
-  }
+  // Large requests can contain nested model fields before the top-level routing field.
   try {
     const parsed = JSON.parse(text)
     return isObject(parsed) && typeof parsed.model === "string" ? parsed.model : undefined
