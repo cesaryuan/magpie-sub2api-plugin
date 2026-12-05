@@ -49,6 +49,7 @@
       switchDisableTip: "禁用站点（将删除关联的供应商卡片，保留登录会话）",
       switchEnableTip: "启用站点",
       disabledSite: "已禁用站点。",
+      disableNeedsService: "请先在侧栏的 Sub2API 站点页面连接账号服务，再禁用站点。",
       enabledSite: "已启用站点。",
       siteDisabledHint: "该站点已禁用，关联供应商已移除。重新启用站点后可直接恢复供应商。",
       notLoggedIn: "未登录",
@@ -349,6 +350,7 @@
       switchDisableTip: "Disable site (removes linked provider cards, keeps login session)",
       switchEnableTip: "Enable site",
       disabledSite: "Site disabled.",
+      disableNeedsService: "Connect to the account service from Sub2API Sites in the sidebar before disabling the site.",
       enabledSite: "Site enabled.",
       siteDisabledHint: "This site is disabled and its providers have been removed. Re-enable to restore.",
       notLoggedIn: "Not signed in",
@@ -2026,16 +2028,10 @@
     const commitRows = rows
       .filter((r) => !r.isDraft && r._saved)
       .map((r) => ({
-        ...r,
-        id: r._saved.id,
-        name: r._saved.name,
-        site: r._saved.site,
-        icon: r._saved.icon,
-        autoIcon: r._saved.autoIcon,
+        ...savedSiteRow(r),
         disabled: r._key === row._key ? nextDisabled : r._saved.disabled,
-        nativeDefaults: r._saved.nativeDefaults,
       }));
-    const ok = await persistSiteRows(commitRows, { successMessage, savedKey: "__toggle__" });
+    const ok = await persistSiteRows(commitRows, { successMessage });
     if (!ok) {
       row.disabled = prevDisabled;
       render();
@@ -2051,22 +2047,25 @@
       render();
       return;
     }
-    const idx = rows.indexOf(row);
-    const ids = computeProviderIds(rows);
-    const providerId = idx >= 0 ? ids[idx] : "";
-    const urlCheck = validateSiteUrl(row.site);
-    const normalizedSite = urlCheck.ok ? urlCheck.normalized : "";
-    const siteAccount = (serviceState === "ready" && providerId && normalizedSite)
-      ? (accounts.find((acc) => acc.slotId === providerId && acc.site === normalizedSite) || null)
-      : null;
+    const savedRows = rows.filter((item) => !item.isDraft && item._saved).map(savedSiteRow);
+    const providerId = computeProviderIds(savedRows)[savedRows.findIndex((item) => item._key === row._key)];
+    const normalizedSite = row._saved?.site;
 
     if (nextDisabled) {
-      if (serviceState === "ready" && siteAccount) {
-        globalBusy = true;
-        setNotice("info", dict.planningDisable);
-        render();
-        try {
-          const plan = await serviceRequest("preview", { account: siteAccount.id, mode: "disable" });
+      if (!isOnServiceOrigin() || !providerId || !normalizedSite) {
+        setNotice("err", dict.disableNeedsService);
+        return;
+      }
+      globalBusy = true;
+      setNotice("info", dict.planningDisable);
+      render();
+      try {
+        // A disconnected or stale account list cannot tell us whether native cards need cleanup.
+        const latest = await serviceRequest("accounts", undefined, { retries: 0 });
+        if (!Array.isArray(latest.accounts)) throw new Error(dict.disableNeedsService);
+        const siteAccount = latest.accounts.find((acc) => acc.slotId === providerId && acc.site === normalizedSite);
+        if (siteAccount) {
+          const plan = await serviceRequest("preview", { account: siteAccount.id, slot: providerId, mode: "disable" });
           const hasProviderChanges = Boolean(plan.changes?.deleted?.length || plan.changes?.updated?.length);
           if (hasProviderChanges) {
             setNotice("", "");
@@ -2080,15 +2079,14 @@
           await serviceRequest("apply", { id: plan.id });
           balanceMap.delete(siteAccount.id);
           balanceLoadingIds.delete(siteAccount.id);
-        } catch (err) {
-          setNotice("err", String(err?.message || err || ""));
-          return;
-        } finally {
-          globalBusy = false;
-          render();
         }
+        await persistSiteDisabled(row, true, { successMessage: dict.disabledSite });
+      } catch (err) {
+        setNotice("err", String(err?.message || err || ""));
+      } finally {
+        globalBusy = false;
+        render();
       }
-      await persistSiteDisabled(row, true, { successMessage: dict.disabledSite });
       return;
     }
 

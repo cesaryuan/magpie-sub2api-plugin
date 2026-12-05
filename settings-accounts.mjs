@@ -94,6 +94,11 @@ export function createAccountSettings({
     }
   }
 
+  /** Only native sessions can adopt cards made before their IDs were tracked. */
+  function allowUntrackedCards(entries) {
+    return entries.some((entry) => entry.archived && meta(entry.auth, "sub2apiMode") !== "plugin")
+  }
+
   /** Collect tracked native card IDs owned by every OTHER account so IDs never collide or cross-match. */
   function otherKnownIdsFor(accounts, excludeId) {
     const ids = new Set()
@@ -239,6 +244,7 @@ export function createAccountSettings({
         slotId: effectiveSlotId,
         slotPinned: Boolean(assignedSlot?.site),
         knownCards: knownCardsFor(entries),
+        allowUntracked: allowUntrackedCards(entries),
         otherKnownIds: otherKnownIdsFor(found.accounts, id),
         otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
       }
@@ -491,6 +497,7 @@ export function createAccountSettings({
       slotId: effectiveSlotId,
       slotPinned: Boolean(assignedSlot?.site),
       knownCards,
+      allowUntracked: allowUntrackedCards(entries),
       otherKnownIds,
       otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
     })
@@ -511,7 +518,7 @@ export function createAccountSettings({
   }
 
   /** Preview disabling a site locally: remove linked provider cards while preserving panel session for re-enable. */
-  function prepareDisable(selected) {
+  function prepareDisable(selected, requestedSlotId) {
     if (typeof selected !== "string" || !selected) {
       throw new Error("请选择要禁用的站点账号")
     }
@@ -521,6 +528,9 @@ export function createAccountSettings({
       throw new Error("该账号已退出，请刷新后重试")
     }
     const assignments = assignSlots(found.accounts)
+    if (requestedSlotId && assignments.bySlot.get(requestedSlotId) !== selected) {
+      throw new Error("该站点关联的账号已变更，请刷新后重试")
+    }
     const { site, email, entries } = current
     const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
     const pluginEntries = entries.filter((entry) => !entry.archived)
@@ -536,6 +546,7 @@ export function createAccountSettings({
       slotId: effectiveSlotId,
       slotPinned: Boolean(assignedSlot?.site),
       knownCards,
+      allowUntracked: allowUntrackedCards(entries),
       otherKnownIds,
       otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
     }
@@ -594,6 +605,7 @@ export function createAccountSettings({
       slotId: effectiveSlotId,
       slotPinned: Boolean(assignedSlot?.site),
       knownCards,
+      allowUntracked: allowUntrackedCards(entries),
       otherKnownIds,
       otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
     })
@@ -602,7 +614,7 @@ export function createAccountSettings({
       changes: plan.changes,
       references: referencesFor(dir, plan),
       account: selected,
-      slotId: "",
+      slotId: requestedSlotId || "",
       label: formatAccountLabel(email, site, siteName),
       saveSession: false,
       disableSite: true,
@@ -617,7 +629,7 @@ export function createAccountSettings({
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
   async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, autoReadTopUpRate }) {
     if (mode === "delete") return prepareDelete(selected)
-    if (mode === "disable") return prepareDisable(selected)
+    if (mode === "disable") return prepareDisable(selected, slotId)
     let found = state()
     const current = found.accounts.get(selected)
     const signal = AbortSignal.timeout(45_000)
@@ -704,7 +716,10 @@ export function createAccountSettings({
     const knownCards = knownCardsFor(previous)
     const otherKnownIds = otherKnownIdsFor(found.accounts, id)
     const otherBaseIds = otherSlotBaseIdsFor(site, slot?.id || "")
-    const lookupOpts = { slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds, otherBaseIds }
+    const lookupOpts = {
+      slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds, otherBaseIds,
+      allowUntracked: allowUntrackedCards(previous),
+    }
     const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
       existingNativeModes(dir, site, email.toLowerCase(), lookupOpts).some((kind) => kind !== mode)
     let expectedSource = source?.auth
@@ -818,8 +833,7 @@ export function createAccountSettings({
       configDir: dir, site, identity: email.toLowerCase(), name, icon,
       keys: keysWithProtocol,
       mode, prune: prune === true, exclusive: true, pluginCards: cards,
-      slotId: slot?.id || "", slotPinned: Boolean(slot?.site),
-      knownCards, otherKnownIds, otherBaseIds, nativeConfig, modelsByTarget,
+      ...lookupOpts, nativeConfig, modelsByTarget,
     })
     if (plan.nativeCards && Object.keys(plan.nativeCards).length) {
       next.metadata.nativeCards = plan.nativeCards

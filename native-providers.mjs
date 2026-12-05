@@ -8,6 +8,11 @@ import { applyNativeConfigToProvider, renderNameTemplate, resolveNativeConfig } 
 const ENDPOINTS = { chat: "/v1", responses: "/v1", anthropic: "", gemini: "/v1beta" }
 const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/x-icon": "ico", "image/svg+xml": "svg" }
 
+/** Build the default balance endpoint shared by generated cards and legacy card lookup. */
+function nativeBalanceUrl(site) {
+  return `${site}/v1/usage`
+}
+
 /** Hash stable source identifiers without putting account names in provider IDs. */
 function digest(value) {
   return createHash("sha256").update(value).digest("hex").slice(0, 20)
@@ -438,7 +443,8 @@ function pickAvailableId(preferred, providers, removedProviders, selfProvider = 
 
 /** Identify the account's saved native cards, including renamed cards and legacy GUID cards. */
 function nativeRecords(data, site, identity, {
-  verify = false, slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null, keys = null,
+  verify = false, slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
+  allowUntracked = true,
 } = {}) {
   const baseId = nativeBaseId(site, slotId, slotPinned)
   const shadowedBySibling = (id) => {
@@ -459,7 +465,6 @@ function nativeRecords(data, site, identity, {
   }
   const hasKnownTracking = Boolean(trackedSiteId || trackedGroupById.size)
   const otherIds = otherKnownIds instanceof Set ? otherKnownIds : new Set()
-  const keyIdSet = Array.isArray(keys) ? new Set(keys.map((k) => sanitizeIdPart(k.id)).filter(Boolean)) : null
 
   const records = []
   const seenProviders = new Set()
@@ -498,9 +503,11 @@ function nativeRecords(data, site, identity, {
         if (leg) { found = leg; break }
       }
     }
-    // 3. Short deterministic IDs for this site (stateless calls or matching current key IDs)
-    if (!found && belongsToSite(provider, site)) {
-      if (allIds.includes(baseId) && !hasKnownTracking) {
+    // Older native sessions may lack tracked IDs. Require generated settings as well as the
+    // short ID, since independently created cards can share the site's URL and ID prefix.
+    if (!found && !hasKnownTracking && allowUntracked && provider.website === site &&
+        provider.balanceURL === nativeBalanceUrl(site) && belongsToSite(provider, site)) {
+      if (allIds.includes(baseId)) {
         found = { mode: "site", matchedId: baseId, legacy: false }
       } else {
         const prefix = `${baseId}-`
@@ -508,10 +515,8 @@ function nativeRecords(data, site, identity, {
           if (!id.startsWith(prefix) || shadowedBySibling(id)) continue
           const suffix = id.slice(prefix.length)
           if (!suffix || !/^[a-z0-9._-]+$/.test(suffix)) continue
-          if (!hasKnownTracking || keyIdSet?.has(suffix)) {
-            found = { mode: "group", matchedId: id, legacy: false, keySlug: suffix }
-            break
-          }
+          found = { mode: "group", matchedId: id, legacy: false, keySlug: suffix }
+          break
         }
       }
     }
@@ -536,7 +541,7 @@ function nativeRecords(data, site, identity, {
 export function planNativeProviders({
   configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
-  nativeConfig = null, modelsByTarget = null,
+  nativeConfig = null, modelsByTarget = null, allowUntracked = true,
 }) {
   const file = providerFile(configDir)
   const { bytes, data } = providerSnapshot(file)
@@ -545,7 +550,7 @@ export function planNativeProviders({
     ? nativeConfig
     : resolveNativeConfig(nativeConfig?.global, nativeConfig?.site)
   const { baseId, legacySiteId, legacyGroupPrefix, records } = nativeRecords(data, site, identity, {
-    verify: mode !== "delete", slotId, slotPinned, knownCards, otherKnownIds, otherBaseIds, keys,
+    verify: mode !== "delete", slotId, slotPinned, knownCards, otherKnownIds, otherBaseIds, allowUntracked,
   })
 
   const changes = { created: [], updated: [], deleted: [] }
@@ -638,7 +643,7 @@ export function planNativeProviders({
       const duplicateName = data.providers.some((item) => item && !removedProviders.has(item) && item.name === title)
       provider = {
         id, name: duplicateName ? `${title} · ${identity}`.slice(0, 160) : title,
-        website: site, baseAPI, balanceURL: `${site}/v1/usage`,
+        website: site, baseAPI, balanceURL: nativeBalanceUrl(site),
         // Magpie only infers the balance field for an unprefixed Sub2API URL.
         ...(new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
       }

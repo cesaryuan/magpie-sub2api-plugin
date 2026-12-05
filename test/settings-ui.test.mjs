@@ -338,7 +338,11 @@ function loadSiteActions({ storage, service = false, fetch = async () => { throw
     return {
       children: [],
       dataset: {},
+      get childElementCount() { return this.children.length; },
       append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      showModal() { this.open = true; },
+      close() { this.open = false; },
       setAttribute() {},
       addEventListener(type, handler) { handlers.set(type, handler); },
       click() { handlers.get('click')?.(); },
@@ -370,13 +374,63 @@ function loadSiteActions({ storage, service = false, fetch = async () => { throw
       },
       rows: () => rows,
       addDraft(site) { rows.push(makeRow({ site, isDraft: true })); },
-      saveSingleRow, confirmDeleteRow, moveRowTo,
+      saveSingleRow, confirmDeleteRow, moveRowTo, toggleSiteDisabled, applyPendingPlan,
     };
   })();
   `;
   vm.runInNewContext(code.slice(0, code.indexOf('  // ---- Event Listeners ----')) + actions, sandbox, { filename: 'ui/app.js' });
   return sandbox.actions;
 }
+
+test('disabling keeps the site enabled until the account service confirms provider cleanup', async () => {
+  const site = 'https://alpha.example.test';
+  const storage = { options: { sites: [{ id: 'alpha', site }] } };
+  const panel = loadSiteActions({ storage });
+  await panel.load();
+  await panel.toggleSiteDisabled(panel.rows()[0], true);
+  assert.equal(storage.options.sites[0].disabled, undefined);
+
+  const page = loadSiteActions({
+    storage, service: true,
+    /** Simulate the settings capability expiring before the site is disabled. */
+    async fetch(url) {
+      assert.equal(url.pathname, '/api/accounts');
+      return new Response(null, { status: 403 });
+    },
+  });
+  await page.load();
+  await page.toggleSiteDisabled(page.rows()[0], true);
+  assert.equal(storage.options.sites[0].disabled, undefined);
+
+  let active = true;
+  const connected = loadSiteActions({
+    storage, service: true,
+    /** Keep a native card active until the user confirms the preview. */
+    async fetch(url, init) {
+      if (url.pathname === '/api/accounts') {
+        return Response.json({ accounts: active ? [{ id: 'account', slotId: 'sub2api-alpha', site }] : [] });
+      }
+      if (url.pathname === '/api/preview') {
+        assert.deepEqual(JSON.parse(init.body), { account: 'account', slot: 'sub2api-alpha', mode: 'disable' });
+        return Response.json({
+          id: 'plan', account: 'account', disableSite: true,
+          changes: { deleted: [{ id: 'sub2api-alpha-1', name: 'Alpha' }] },
+        });
+      }
+      assert.equal(url.pathname, '/api/apply');
+      assert.equal(storage.options.sites[0].disabled, undefined);
+      active = false;
+      return Response.json({ changes: {} });
+    },
+  });
+  await connected.load();
+  await connected.toggleSiteDisabled(connected.rows()[0], true);
+  assert.equal(storage.options.sites[0].disabled, undefined);
+  assert.equal(active, true);
+  await connected.applyPendingPlan();
+  assert.equal(active, false);
+  assert.equal(storage.options.sites[0].disabled, true);
+});
 
 test('reordering and deleting saved sites preserve edits and drafts in the current page', async () => {
   const storage = { options: { sites: [

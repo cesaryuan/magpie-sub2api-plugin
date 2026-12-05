@@ -624,10 +624,11 @@ test("deleting a plugin-mode account updates shared slots and deletes exclusive 
   const authFile = path.join(configDir, "plugin-auth.json")
   const entryA = { type: "api", key: "sk-a", metadata: { site: siteA, loginEmail: "a@example.test", siteName: "SiteA" } }
   const entryB = { type: "api", key: "sk-b", metadata: { site: siteB, loginEmail: "b@example.test", siteName: "SiteB" } }
+  const independent = { id: "sub2api-site-b.example.test-21", name: "Manual", chat: siteB + "/v1", key: "fixture-manual-key" }
   fs.writeFileSync(authFile, JSON.stringify({ sub2api: entryA, "sub2api#other": entryB }))
   fs.writeFileSync(file, JSON.stringify({
-    providers: [{ id: "sub2api", name: "Sub2API", models: ["gpt-5"] }],
-    order: ["sub2api"],
+    providers: [{ id: "sub2api", name: "Sub2API", models: ["gpt-5"] }, independent],
+    order: ["sub2api", independent.id],
   }))
   fs.writeFileSync(path.join(configDir, "applied.json"), JSON.stringify({
     helper: { fields: { model: "sub2api/gpt-5" } },
@@ -668,7 +669,7 @@ test("deleting a plugin-mode account updates shared slots and deletes exclusive 
   let savedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
   assert.equal(savedAuths.sub2api, undefined)
   assert.deepEqual(savedAuths["sub2api#other"], entryB)
-  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).providers.length, 1)
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).providers.length, 2)
 
   // 2. Delete last remaining account on plugin slot -> deletes plugin card and records references & deleted history
   const accB = settings.list().accounts.find((a) => a.site === siteB)
@@ -681,8 +682,8 @@ test("deleting a plugin-mode account updates shared slots and deletes exclusive 
   savedAuths = JSON.parse(fs.readFileSync(authFile, "utf8"))
   assert.deepEqual(savedAuths, {})
   const finalProviders = JSON.parse(fs.readFileSync(file, "utf8"))
-  assert.deepEqual(finalProviders.providers, [])
-  assert.deepEqual(finalProviders.order, [])
+  assert.deepEqual(finalProviders.providers, [independent])
+  assert.deepEqual(finalProviders.order, [independent.id])
   assert.equal(finalProviders.deleted[0].id, "sub2api")
 })
 
