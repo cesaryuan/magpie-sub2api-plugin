@@ -329,6 +329,77 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   );
 });
 
+/** Run settings actions with a fresh page, a simulated Magpie bridge, and an isolated service. */
+function loadSiteActions({ storage, service = false, fetch = async () => { throw new Error('unexpected request'); } }) {
+  const code = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  /** Provide the controls used by the sign-in form. */
+  function createElement() {
+    const handlers = new Map();
+    return {
+      children: [],
+      dataset: {},
+      append(...children) { this.children.push(...children); },
+      setAttribute() {},
+      addEventListener(type, handler) { handlers.set(type, handler); },
+      click() { handlers.get('click')?.(); },
+    };
+  }
+  const sandbox = {
+    URL, URLSearchParams, AbortSignal, fetch,
+    document: { getElementById: createElement, createElement },
+    location: { hash: service ? '#key=fixture' : '', href: 'http://127.0.0.1:38974/' },
+    window: {
+      magpie: {
+        isServiceOrigin: service,
+        visible: false,
+        async read() { return []; },
+        options: {
+          async get() { return structuredClone(storage.options); },
+          async set(options) { storage.options = structuredClone(options); return options; },
+        },
+      },
+    },
+    setTimeout() {},
+  };
+  const actions = `
+    render = () => {};
+    globalThis.actions = {
+      async load() {
+        options = await window.magpie.options.get();
+        rows = optionsToRows(options);
+      },
+      rows: () => rows,
+      addDraft(site) { rows.push(makeRow({ site, isDraft: true })); },
+      saveSingleRow, confirmDeleteRow, moveRowTo,
+    };
+  })();
+  `;
+  vm.runInNewContext(code.slice(0, code.indexOf('  // ---- Event Listeners ----')) + actions, sandbox, { filename: 'ui/app.js' });
+  return sandbox.actions;
+}
+
+test('reordering and deleting saved sites preserve edits and drafts in the current page', async () => {
+  const storage = { options: { sites: [
+    { id: 'alpha', site: 'https://alpha.example.test' },
+    { id: 'beta', site: 'https://beta.example.test', name: 'Beta' },
+    { id: 'gamma', site: 'https://gamma.example.test' },
+  ] } };
+  const page = loadSiteActions({ storage });
+  await page.load();
+  page.rows()[1].name = 'Edited Beta';
+  page.addDraft('https://draft.example.test');
+  await page.moveRowTo(2, 0);
+  assert.deepEqual(storage.options.sites.map((site) => site.id), ['gamma', 'alpha', 'beta']);
+  assert.equal(page.rows().length, 4);
+  assert.equal(page.rows()[2].name, 'Edited Beta');
+  await page.confirmDeleteRow(page.rows()[1]);
+  assert.deepEqual(storage.options.sites.map((site) => site.id), ['gamma', 'beta']);
+  assert.equal(storage.options.sites[1].name, 'Beta');
+  assert.equal(page.rows()[1].name, 'Edited Beta');
+  assert.equal(page.rows()[2].site, 'https://draft.example.test');
+  assert.equal(page.rows()[2].isDraft, true);
+});
+
 test('native-settings service serves unified settings HTML, bridge shim, app.js, and style.css', async (t) => {
   const server = createNativeSettings({
     key: 'a'.repeat(64),

@@ -1062,6 +1062,7 @@
       cur.name !== prev.name ||
       cur.site !== prev.site ||
       cur.icon !== prev.icon ||
+      cur.autoIcon !== prev.autoIcon ||
       cur.disabled !== prev.disabled ||
       !nativeValuesEqual(cur.nativeDefaults, prev.nativeDefaults)
     );
@@ -1273,22 +1274,18 @@
     return Math.abs(h) % 6;
   }
 
+  /** Serialize the last saved values for edits that don't belong to this operation. */
+  function savedSiteRow(row) {
+    return { ...row, ...row._saved };
+  }
+
   function buildCommitRows(allRows, commitKey) {
     const committed = [];
     for (const row of allRows) {
       if (row._key === commitKey) {
         committed.push(row);
       } else if (!row.isDraft && row._saved) {
-        committed.push({
-          ...row,
-          id: row._saved.id,
-          name: row._saved.name,
-          site: row._saved.site,
-          icon: row._saved.icon,
-          autoIcon: row._saved.autoIcon,
-          disabled: row._saved.disabled,
-          nativeDefaults: row._saved.nativeDefaults,
-        });
+        committed.push(savedSiteRow(row));
       }
     }
     return committed;
@@ -1745,36 +1742,23 @@
       const saved = await window.magpie.options.set(payload);
       options = saved || payload;
       const freshSavedRows = optionsToRows(options);
+      const savedByKey = new Map(targetRows.map((row, index) => [row._key, freshSavedRows[index]]));
       const updatedRows = [];
-      let savedCursor = 0;
       for (const cur of rows) {
-        if (cur._key === savedKey) {
-          const fresh = freshSavedRows[savedCursor++];
-          if (fresh) {
-            fresh._key = cur._key;
-            fresh.open = cur.open;
-            updatedRows.push(fresh);
-          }
+        const fresh = savedByKey.get(cur._key);
+        if (fresh && (cur._key === savedKey || !isRowDirty(cur))) {
+          fresh._key = cur._key;
+          fresh.open = cur.open;
+          updatedRows.push(fresh);
+        } else if (fresh) {
+          // A partial save updates the saved baseline while the row keeps its other edits.
+          cur._saved = fresh._saved;
+          updatedRows.push(cur);
         } else if (cur.isDraft) {
           updatedRows.push(cur);
-        } else {
-          const fresh = freshSavedRows[savedCursor++];
-          if (fresh) {
-            if (isRowDirty(cur)) {
-              cur._saved = fresh._saved;
-              updatedRows.push(cur);
-            } else {
-              fresh._key = cur._key;
-              fresh.open = cur.open;
-              updatedRows.push(fresh);
-            }
-          }
         }
       }
-      while (savedCursor < freshSavedRows.length) {
-        updatedRows.push(freshSavedRows[savedCursor++]);
-      }
-      rows = savedKey ? updatedRows : freshSavedRows;
+      rows = updatedRows;
       rowErrors.delete(savedKey);
       if (successMessage) setNotice("ok", successMessage);
       await refreshActiveProviders();
@@ -1910,20 +1894,16 @@
 
   async function moveRowTo(from, to) {
     if (from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length || savingKey || globalBusy) return;
+    const previous = rows.slice();
     const [moved] = rows.splice(from, 1);
     rows.splice(to, 0, moved);
     setNotice("", "");
-    const savedRows = rows.filter((r) => !r.isDraft && r._saved).map((r) => ({
-      ...r,
-      id: r._saved.id,
-      name: r._saved.name,
-      site: r._saved.site,
-      icon: r._saved.icon,
-      autoIcon: r._saved.autoIcon,
-      nativeDefaults: r._saved.nativeDefaults,
-    }));
+    const savedRows = rows.filter((r) => !r.isDraft && r._saved).map(savedSiteRow);
     if (!moved.isDraft && savedRows.length) {
-      await persistSiteRows(savedRows, { successMessage: t().reorderedSite });
+      if (!await persistSiteRows(savedRows, { successMessage: t().reorderedSite })) {
+        rows = previous;
+        render();
+      }
     } else {
       render();
     }
@@ -2036,17 +2016,7 @@
     }
     const remaining = rows
       .filter((r) => r._key !== row._key && !r.isDraft && r._saved)
-      .map((r) => ({
-        ...r,
-        id: r._saved.id,
-        name: r._saved.name,
-        site: r._saved.site,
-        icon: r._saved.icon,
-        autoIcon: r._saved.autoIcon,
-        disabled: r._saved.disabled,
-        nativeDefaults: r._saved.nativeDefaults,
-      }));
-    rows = rows.filter((r) => r._key !== row._key);
+      .map(savedSiteRow);
     await persistSiteRows(remaining, { successMessage: t().deletedSite });
   }
 
@@ -2843,6 +2813,7 @@
 
   async function persistSiteNativeDefaults(row, nextDefaults) {
     const dict = t();
+    const previousDefaults = row.nativeDefaults;
     const cleaned = nativeDefaultsWithRateReset(row._saved?.nativeDefaults, nextDefaults);
     row.nativeDefaults = cleaned;
     if (Object.prototype.hasOwnProperty.call(cleaned, "topUpRate")) {
@@ -2856,18 +2827,13 @@
     const commitRows = rows
       .filter((r) => !r.isDraft && r._saved)
       .map((r) => ({
-        ...r,
-        id: r._saved.id,
-        name: r._saved.name,
-        site: r._saved.site,
-        icon: r._saved.icon,
-        autoIcon: r._saved.autoIcon,
-        disabled: r._saved.disabled,
+        ...savedSiteRow(r),
         nativeDefaults: r._key === row._key ? cleaned : r._saved.nativeDefaults,
       }));
     const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "" });
-    if (ok && row._saved) {
-      row._saved = { ...row._saved, nativeDefaults: cleaned };
+    if (!ok) {
+      row.nativeDefaults = previousDefaults;
+      render();
     }
     return ok;
   }
