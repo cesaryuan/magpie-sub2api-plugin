@@ -16,7 +16,7 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   const email = "fixture@example.test"
   const sites = [
     { id: "sub2api-auto", site: "https://auto.example.test", autoIcon: false },
-    { id: "sub2api-manual", site: "https://manual.example.test", autoIcon: false, nativeDefaults: { autoSyncKeys: false } },
+    { id: "sub2api-manual", site: "https://manual.example.test", autoIcon: false, autoSyncKeys: false },
   ]
 
   /** Model a usable key returned by a Sub2API account's key list. */
@@ -83,7 +83,7 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   await Sub2APIPlugin(input, options)
   assert.equal(timers.length, 0)
 
-  await Sub2APIPlugin(input, { ...options, nativeDefaults: { autoSyncKeys: true } })
+  await Sub2APIPlugin(input, { ...options, autoSyncKeys: true })
   await timers.shift()()
   assert.deepEqual(requestedSites, [])
   fs.writeFileSync(gatewayFile, JSON.stringify({ pid: process.ppid }))

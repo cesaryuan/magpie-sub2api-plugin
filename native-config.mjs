@@ -212,8 +212,6 @@ export function parseContextsText(text) {
 export function sanitizeNativeConfig(raw) {
   if (!isObject(raw)) return {}
   const out = {}
-  // The plugin schedules key sync itself, so this is never a providers.json field.
-  if (own(raw, "autoSyncKeys") && typeof raw.autoSyncKeys === "boolean") out.autoSyncKeys = raw.autoSyncKeys
   for (const field of BOOL_FIELDS) {
     if (own(raw, field) && typeof raw[field] === "boolean") out[field] = raw[field]
   }

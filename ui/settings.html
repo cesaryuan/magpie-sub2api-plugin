@@ -16,6 +16,7 @@
       </div>
       <div class="head-actions">
         <button type="button" class="btn tip-down" id="btn-refresh-balance" hidden>刷新余额</button>
+        <button type="button" class="btn" id="btn-auto-sync" aria-haspopup="dialog">定时同步</button>
         <button type="button" class="btn tip-down" id="btn-global-native">供应商配置</button>
         <button type="button" class="btn btn-primary" id="btn-add">添加站点</button>
       </div>
@@ -66,6 +67,27 @@
       <div class="dialog-actions">
         <button type="button" id="confirm-cancel" class="btn" autofocus>取消</button>
         <button type="button" id="confirm-apply" class="btn btn-primary">确认应用</button>
+      </div>
+    </dialog>
+
+    <dialog id="auto-sync-dialog" class="native-dialog sync-settings-dialog" aria-labelledby="auto-sync-title" aria-describedby="auto-sync-hint">
+      <div class="native-dialog-head">
+        <div class="native-dialog-title-wrap">
+          <h2 id="auto-sync-title">定时同步</h2>
+          <p id="auto-sync-hint" class="field-hint"></p>
+        </div>
+      </div>
+      <div id="auto-sync-error" class="notice err native-dialog-error" role="alert"></div>
+      <div class="native-dialog-body">
+        <label class="ed-tick">
+          <input type="checkbox" id="auto-sync-default">
+          <span id="auto-sync-default-label">默认开启</span>
+        </label>
+        <div id="auto-sync-sites" class="sync-site-list"></div>
+      </div>
+      <div class="native-dialog-bar sync-settings-actions">
+        <button type="button" id="auto-sync-cancel" class="btn">取消</button>
+        <button type="button" id="auto-sync-save" class="btn btn-primary">保存</button>
       </div>
     </dialog>
 

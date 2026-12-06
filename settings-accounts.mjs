@@ -57,7 +57,7 @@ function referencesFor(dir, plan) {
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
   input, slots, readKeys, readUsage, readRechargeRate, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
-  credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, fetchNativeModels,
+  credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, globalAutoSyncKeys = false, fetchNativeModels,
 }) {
   const dir = input.directory
   const slotById = new Map(slots.map((slot) => [slot.id, slot]))
@@ -712,7 +712,7 @@ export function createAccountSettings({
       if (automatic) return null
       throw new Error("该站点已禁用，请先启用站点")
     }
-    if (automatic && !(slot?.nativeDefaults?.autoSyncKeys ?? globalNativeDefaults.autoSyncKeys)) return null
+    if (automatic && !(slot?.autoSyncKeys ?? globalAutoSyncKeys)) return null
 
     if (mode === "plugin" && !slot) {
       const hasPinnedForSite = pinnedSlots.some((s) => s.site === site)

@@ -1464,6 +1464,47 @@ body {
   padding: 14px 18px 16px;
 }
 
+.sync-settings-dialog {
+  width: min(500px, calc(100% - 24px));
+}
+
+.sync-site-list {
+  margin-top: 12px;
+}
+
+.sync-site-list:empty {
+  margin-top: 0;
+}
+
+.sync-site-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--s2a-line-soft);
+}
+
+.sync-site-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-site-select {
+  max-width: 55%;
+  min-height: 32px;
+  color: var(--s2a-ink);
+  background: var(--s2a-surface);
+  border: 1px solid var(--s2a-line);
+  border-radius: 6px;
+  font: inherit;
+  padding: 3px 6px;
+}
+
+.native-dialog-bar.sync-settings-actions {
+  justify-content: flex-end;
+}
+
 .ed-grid {
   display: grid;
   grid-template-columns: fit-content(158px) minmax(0, 1fr);

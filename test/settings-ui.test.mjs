@@ -658,7 +658,7 @@ function bootUiDom({
 
   const byId = {};
   for (const id of [
-    'page-title', 'page-subtitle', 'btn-refresh-balance', 'btn-global-native', 'btn-add', 'btn-add-bottom',
+    'page-title', 'page-subtitle', 'btn-refresh-balance', 'btn-auto-sync', 'btn-global-native', 'btn-add', 'btn-add-bottom',
     'notice', 'sites-list', 'unmatched-section', 'unmatched-title', 'unmatched-hint', 'btn-other-signin',
     'unmatched-list', 'count-info', 'btn-connect-service', 'btn-json', 'json-box', 'json-preview',
     'confirmation', 'confirm-title', 'confirm-summary', 'changes', 'affected', 'affected-title',
@@ -666,6 +666,8 @@ function bootUiDom({
     'native-config-dialog', 'native-dialog-title', 'native-dialog-scope', 'native-dialog-subtitle',
     'native-dialog-close', 'native-dialog-error', 'native-dialog-body', 'native-dialog-reset',
     'native-dialog-cancel', 'native-dialog-save',
+    'auto-sync-dialog', 'auto-sync-title', 'auto-sync-hint', 'auto-sync-error',
+    'auto-sync-default', 'auto-sync-default-label', 'auto-sync-sites', 'auto-sync-cancel', 'auto-sync-save',
   ]) {
     byId[id] = new FakeElement(id.includes('dialog') || id === 'confirmation' ? 'dialog' : 'div', id);
   }
@@ -779,6 +781,44 @@ function bootUiDom({
 
   return { byId, flushAsync, findAll, textOf, getOptions: () => currentOptions };
 }
+
+test('scheduled sync saves independent site choices and preserves a site draft', async () => {
+  const dom = bootUiDom({
+    initialOptions: {
+      nativeDefaults: { topUpRate: 0.1, autoSyncKeys: true },
+      sites: [
+        { id: 'relay', name: 'Relay', site: 'https://relay.example.test', nativeDefaults: { modelSelection: 'free', autoSyncKeys: false } },
+        { id: 'other', name: 'Other', site: 'https://other.example.test' },
+      ],
+    },
+  });
+  await dom.flushAsync();
+
+  dom.byId['btn-global-native'].click();
+  assert.doesNotMatch(dom.textOf(dom.byId['native-dialog-body']), /自动同步原生卡 Key/);
+  dom.byId['native-dialog-cancel'].click();
+  dom.byId['btn-add'].click();
+  dom.byId['btn-auto-sync'].click();
+  assert.equal(dom.byId['auto-sync-dialog'].open, true);
+  assert.equal(dom.byId['auto-sync-default'].checked, true);
+  const selections = dom.findAll(dom.byId['auto-sync-sites'], (element) => element.tagName === 'SELECT');
+  assert.deepEqual(selections.map((select) => select.value), ['off', '']);
+  selections[0].value = '';
+  selections[1].value = 'on';
+  dom.byId['auto-sync-default'].checked = false;
+  dom.byId['auto-sync-save'].click();
+  await dom.flushAsync();
+
+  assert.equal(dom.byId['auto-sync-dialog'].open, false);
+  assert.equal(dom.byId['sites-list'].children.length, 3);
+  const saved = dom.getOptions();
+  assert.equal(saved.autoSyncKeys, false);
+  assert.deepEqual(saved.nativeDefaults, { topUpRate: 0.1 });
+  assert.deepEqual(saved.sites.map((site) => site.id), ['relay', 'other']);
+  assert.deepEqual(saved.sites[0].nativeDefaults, { modelSelection: 'free' });
+  assert.equal(saved.sites[0].autoSyncKeys, undefined);
+  assert.equal(saved.sites[1].autoSyncKeys, true);
+});
 
 test('native settings modal updates rateReadHours in-place without recreating input, excludes hidden rateReadHours, and surfaces save errors', async () => {
   let saveError = null;

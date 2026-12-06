@@ -157,6 +157,13 @@
       serviceErrorPrefix: "账号服务不可用：",
       expandAria: "展开或收起站点详情",
       globalNativeBtn: "供应商配置",
+      autoSyncTitle: "定时同步",
+      autoSyncHint: "Magpie 网关运行时，每小时同步原生供应商的站点 Key。",
+      autoSyncDefault: "默认启用",
+      autoSyncInherit: "继承默认",
+      autoSyncOn: "开启",
+      autoSyncOff: "关闭",
+      autoSyncSaved: "定时同步设置已保存。",
       siteNativeBtn: "供应商配置",
       nativeConfigTip: "生成的供应商的默认配置",
       dragTip: "拖动调整站点顺序",
@@ -205,9 +212,6 @@
       edRefreshManual: "仅手动",
       edRefresh6h: "每 6 小时",
       edRefresh1d: "每天",
-      edAutoSyncKeys: "自动同步原生卡 Key",
-      edAutoSyncKeysTick: "每小时从站点同步",
-      edAutoSyncKeysHint: "Magpie 网关运行时检查新增、停用和删除的 Key。失去可用 Key 的卡片会保留设置。",
       edRouting: "路由",
       edRouteSmart: "额度优先",
       edRouteOrder: "按顺序",
@@ -461,6 +465,13 @@
       serviceErrorPrefix: "Account service unavailable: ",
       expandAria: "Expand or collapse site details",
       globalNativeBtn: "Provider config",
+      autoSyncTitle: "Scheduled sync",
+      autoSyncHint: "Sync site keys for native providers hourly while the Magpie gateway runs.",
+      autoSyncDefault: "Enable by default",
+      autoSyncInherit: "Use default",
+      autoSyncOn: "On",
+      autoSyncOff: "Off",
+      autoSyncSaved: "Scheduled sync settings saved.",
       siteNativeBtn: "Provider config",
       nativeConfigTip: "Default configuration for generated providers",
       dragTip: "Drag to reorder sites",
@@ -509,9 +520,6 @@
       edRefreshManual: "Manual",
       edRefresh6h: "Every 6h",
       edRefresh1d: "Daily",
-      edAutoSyncKeys: "Sync native provider keys",
-      edAutoSyncKeysTick: "Sync from the site hourly",
-      edAutoSyncKeysHint: "Checks for added, disabled, and removed keys while the Magpie gateway runs. Keeps the settings of cards that lose their usable keys.",
       edRouting: "Routing",
       edRouteSmart: "Quota first",
       edRouteOrder: "In order",
@@ -733,7 +741,6 @@
     modelSelection: "all",
     unlisted: true,
     refreshEvery: "",
-    autoSyncKeys: false,
     catalog: "",
     routing: "",
     sink: false,
@@ -774,7 +781,7 @@
   });
 
   const NATIVE_ADVANCED_KEYS = new Set(
-    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => !["nameTemplate", "modelSelection", "unlisted", "refreshEvery", "autoSyncKeys"].includes(k)),
+    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => !["nameTemplate", "modelSelection", "unlisted", "refreshEvery"].includes(k)),
   );
 
   function renderNameTemplate(template, vars = {}) {
@@ -827,7 +834,7 @@
     if (!isObject(raw)) return {};
     const out = {};
     const bools = [
-      "unlisted", "autoSyncKeys", "sink", "limitRestOff", "passErrors", "streamOff", "nativeCompaction",
+      "unlisted", "sink", "limitRestOff", "passErrors", "streamOff", "nativeCompaction",
       "searches", "codexAsSent", "countFree", "noBalanceProbe", "magpieUserAgent",
       "unredacted", "insecureTLS", "http1",
     ];
@@ -1057,6 +1064,13 @@
     return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   }
 
+  /** Read an explicit sync setting, including settings saved under the old native defaults. */
+  function configuredAutoSync(source) {
+    if (typeof source?.autoSyncKeys === "boolean") return source.autoSyncKeys;
+    const previous = source?.nativeDefaults?.autoSyncKeys;
+    return typeof previous === "boolean" ? previous : undefined;
+  }
+
   function normalizeRowSnapshot(row) {
     const siteCheck = validateSiteUrl(row.site);
     return {
@@ -1067,6 +1081,7 @@
       autoIcon: row.autoIcon !== false,
       disabled: Boolean(row.disabled),
       autoReadTopUpRate: row.autoReadTopUpRate !== false,
+      autoSyncKeys: row.autoSyncKeys,
       nativeDefaults: sanitizeNativeConfig(row.nativeDefaults),
     };
   }
@@ -1121,7 +1136,7 @@
 
   function makeRow({
     id = "", name = "", site = "", icon = "", autoIcon = true, disabled = false,
-    nativeDefaults = {}, autoReadTopUpRate = true, isDraft = false,
+    nativeDefaults = {}, autoReadTopUpRate = true, autoSyncKeys, isDraft = false,
   }) {
     const row = {
       _key: "r" + (nextRowKey++),
@@ -1132,6 +1147,7 @@
       autoIcon: autoIcon !== false,
       disabled: Boolean(disabled),
       autoReadTopUpRate: autoReadTopUpRate !== false,
+      autoSyncKeys,
       nativeDefaults: sanitizeNativeConfig(nativeDefaults),
       isDraft,
       open: isDraft,
@@ -1179,6 +1195,7 @@
           autoIcon: item.autoIcon !== false,
           disabled: item.disabled === true,
           autoReadTopUpRate: item.autoReadTopUpRate,
+          autoSyncKeys: configuredAutoSync(item),
           nativeDefaults: item.nativeDefaults,
         }));
       }
@@ -1210,6 +1227,7 @@
       if (row.disabled === true) entry.disabled = true;
       const nd = sanitizeNativeConfig(row.nativeDefaults);
       if (row.autoReadTopUpRate === false) entry.autoReadTopUpRate = false;
+      if (typeof row.autoSyncKeys === "boolean") entry.autoSyncKeys = row.autoSyncKeys;
       if (Object.keys(nd).length) entry.nativeDefaults = nd;
       sites.push(entry);
     }
@@ -1396,11 +1414,13 @@
   let pendingPlan = null;
   let applyingPlan = false;
   let nativeModal = null; // { scope: "global" | "site", rowKey: string, title: string, draft: object, rawText: object, headerRows: array, advOpen: boolean }
+  const syncOverrideInputs = new Map();
 
   const el = {
     title: document.getElementById("page-title"),
     subtitle: document.getElementById("page-subtitle"),
     btnRefreshBalance: document.getElementById("btn-refresh-balance"),
+    btnAutoSync: document.getElementById("btn-auto-sync"),
     btnGlobalNative: document.getElementById("btn-global-native"),
     btnAdd: document.getElementById("btn-add"),
     btnAddBottom: document.getElementById("btn-add-bottom"),
@@ -1436,6 +1456,15 @@
     nativeDialogReset: document.getElementById("native-dialog-reset"),
     nativeDialogCancel: document.getElementById("native-dialog-cancel"),
     nativeDialogSave: document.getElementById("native-dialog-save"),
+    syncDialog: document.getElementById("auto-sync-dialog"),
+    syncTitle: document.getElementById("auto-sync-title"),
+    syncHint: document.getElementById("auto-sync-hint"),
+    syncError: document.getElementById("auto-sync-error"),
+    syncDefault: document.getElementById("auto-sync-default"),
+    syncDefaultLabel: document.getElementById("auto-sync-default-label"),
+    syncSites: document.getElementById("auto-sync-sites"),
+    syncCancel: document.getElementById("auto-sync-cancel"),
+    syncSave: document.getElementById("auto-sync-save"),
   };
 
   const t = () => (lang.startsWith("zh") ? I18N.zh : I18N.en);
@@ -1781,9 +1810,17 @@
 
   // ---- Persistence Helpers ----
 
-  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false, onError = null } = {}) {
+  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false, onError = null, globalAutoSyncKeys } = {}) {
     const dict = t();
     const { name, site, id, icon, autoIcon, disabled, sites, ...retained } = options;
+    const autoSyncKeys = globalAutoSyncKeys ?? configuredAutoSync(options);
+    if (autoSyncKeys !== undefined) retained.autoSyncKeys = autoSyncKeys;
+    // Move the old global switch out of the provider defaults the next time options are saved.
+    if (retained.nativeDefaults && Object.prototype.hasOwnProperty.call(retained.nativeDefaults, "autoSyncKeys")) {
+      const { autoSyncKeys: previous, ...defaults } = retained.nativeDefaults;
+      if (Object.keys(defaults).length) retained.nativeDefaults = defaults;
+      else delete retained.nativeDefaults;
+    }
     if (isOnServiceOrigin() && serviceKey) {
       retained.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
     }
@@ -1805,6 +1842,7 @@
         } else if (fresh) {
           // A partial save updates the saved baseline while the row keeps its other edits.
           cur._saved = fresh._saved;
+          cur.autoSyncKeys = fresh.autoSyncKeys;
           updatedRows.push(cur);
         } else if (cur.isDraft) {
           updatedRows.push(cur);
@@ -1902,6 +1940,7 @@
       row.autoIcon = row._saved.autoIcon;
       row.disabled = row._saved.disabled;
       row.autoReadTopUpRate = row._saved.autoReadTopUpRate;
+      row.autoSyncKeys = row._saved.autoSyncKeys;
       row.nativeDefaults = sanitizeNativeConfig(row._saved.nativeDefaults);
       row.confirmDelete = false;
     }
@@ -2820,7 +2859,9 @@
 
   function previewOptionsJson() {
     const nd = sanitizeNativeConfig(options.nativeDefaults);
+    const autoSyncKeys = configuredAutoSync(options);
     return {
+      ...(autoSyncKeys !== undefined ? { autoSyncKeys } : {}),
       ...(Object.keys(nd).length ? { nativeDefaults: nd } : {}),
       ...rowsToOptions(rows),
     };
@@ -2830,6 +2871,8 @@
     const dict = t();
     const cleaned = nativeDefaultsWithRateReset(options.nativeDefaults, nextDefaults);
     const { nativeDefaults: _old, ...rest } = options;
+    const autoSyncKeys = configuredAutoSync(options);
+    if (autoSyncKeys !== undefined) rest.autoSyncKeys = autoSyncKeys;
     if (isOnServiceOrigin() && serviceKey) {
       rest.nativeSyncSession = { key: serviceKey, expires: Date.now() + 15 * 60_000 };
     }
@@ -2878,6 +2921,72 @@
       render();
     }
     return ok;
+  }
+
+  /** Open the scheduling dialog using the saved site list so unsaved site edits stay separate. */
+  function openSyncSettings() {
+    const dict = t();
+    el.syncTitle.textContent = dict.autoSyncTitle;
+    el.syncHint.textContent = dict.autoSyncHint;
+    el.syncDefaultLabel.textContent = dict.autoSyncDefault;
+    el.syncDefault.checked = configuredAutoSync(options) === true;
+    el.syncCancel.textContent = dict.cancel;
+    el.syncSave.textContent = dict.save;
+    el.syncError.classList.remove("show");
+    el.syncError.textContent = "";
+    el.syncSites.replaceChildren();
+    syncOverrideInputs.clear();
+    for (const row of rows) {
+      if (row.isDraft || !row._saved?.site) continue;
+      const saved = row._saved;
+      const label = document.createElement("label");
+      label.className = "sync-site-row";
+      const name = document.createElement("span");
+      name.className = "sync-site-name";
+      name.textContent = saved.name || siteHostOf(saved.site);
+      name.title = saved.site;
+      const select = document.createElement("select");
+      select.className = "sync-site-select";
+      for (const [value, text] of [["", dict.autoSyncInherit], ["on", dict.autoSyncOn], ["off", dict.autoSyncOff]]) {
+        const item = document.createElement("option");
+        item.value = value;
+        item.textContent = text;
+        select.append(item);
+      }
+      select.value = saved.autoSyncKeys === true ? "on" : saved.autoSyncKeys === false ? "off" : "";
+      syncOverrideInputs.set(row._key, select);
+      label.append(name, select);
+      el.syncSites.append(label);
+    }
+    el.syncDialog.showModal();
+  }
+
+  /** Save only the schedule and saved site values, leaving inline site drafts unsaved. */
+  async function saveSyncSettings() {
+    if (el.syncSave.disabled) return;
+    const commitRows = rows.filter((row) => !row.isDraft && row._saved).map((row) => {
+      const saved = savedSiteRow(row);
+      const value = syncOverrideInputs.get(row._key)?.value;
+      if (value !== undefined) saved.autoSyncKeys = value === "" ? undefined : value === "on";
+      return saved;
+    });
+    el.syncError.classList.remove("show");
+    el.syncSave.disabled = true;
+    el.syncCancel.disabled = true;
+    try {
+      const ok = await persistSiteRows(commitRows, {
+        globalAutoSyncKeys: el.syncDefault.checked,
+        successMessage: t().autoSyncSaved,
+        onError(message) {
+          el.syncError.textContent = message;
+          el.syncError.classList.add("show");
+        },
+      });
+      if (ok) el.syncDialog.close();
+    } finally {
+      el.syncSave.disabled = false;
+      el.syncCancel.disabled = false;
+    }
   }
 
   // ---- Magpie-Style Native Provider Config Modal ----
@@ -3202,15 +3311,6 @@
         valOf("refreshEvery") || "",
         (v) => setField("refreshEvery", v, true),
       ),
-    });
-
-    addRow(rootGrid, {
-      label: dict.edAutoSyncKeys,
-      fields: ["autoSyncKeys"],
-      control: makeTick(dict.edAutoSyncKeysTick, valOf("autoSyncKeys") === true, (checked) => {
-        setField("autoSyncKeys", checked, true);
-      }),
-      hint: dict.edAutoSyncKeysHint,
     });
 
     // ---- Advanced Disclosure (Magpie's exact 4 groups: Routing, Models, Limits & Cost, Connection) ----
@@ -3910,6 +4010,8 @@
       el.btnRefreshBalance.title = dict.refreshBalanceTip;
       el.btnRefreshBalance.disabled = busy || balancesRefreshingAll || balanceLoadingIds.size > 0;
     }
+    el.btnAutoSync.textContent = dict.autoSyncTitle;
+    el.btnAutoSync.disabled = busy;
     el.btnGlobalNative.replaceChildren(document.createTextNode(dict.globalNativeBtn));
     if (globalModifiedCount > 0) {
       const badge = document.createElement("span");
@@ -4526,6 +4628,16 @@
   if (el.btnRefreshBalance) {
     el.btnRefreshBalance.addEventListener("click", () => refreshBalances({ force: true }));
   }
+  el.btnAutoSync.addEventListener("click", openSyncSettings);
+  el.syncCancel.addEventListener("click", () => el.syncDialog.close());
+  el.syncSave.addEventListener("click", saveSyncSettings);
+  el.syncDialog.addEventListener("cancel", (e) => {
+    if (el.syncSave.disabled) e.preventDefault();
+  });
+  el.syncDialog.addEventListener("close", () => {
+    syncOverrideInputs.clear();
+    reportSizeLater();
+  });
   el.btnGlobalNative.addEventListener("click", () => openNativeModal({ scope: "global" }));
   el.btnAdd.addEventListener("click", addDraftRow);
   el.btnAddBottom.addEventListener("click", addDraftRow);

@@ -1484,6 +1484,13 @@ function normalizeProviderId(raw, fallbackIndex, used, { allowDefault = false } 
   return candidate
 }
 
+/** Read the scheduled sync switch, including settings saved before it had its own dialog. */
+function configuredAutoSync(options) {
+  if (typeof options?.autoSyncKeys === "boolean") return options.autoSyncKeys
+  const previous = options?.nativeDefaults?.autoSyncKeys
+  return typeof previous === "boolean" ? previous : undefined
+}
+
 function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
   if (!isObject(entry)) return null
   const site = normalizePinnedSite(entry.site)
@@ -1498,9 +1505,11 @@ function parseSiteSlotEntry(entry, index, used, { allowDefault = false } = {}) {
   const name = cleanProviderName(rawName, host || `${LABEL} #${index}`)
   const icon = validateIconValue(entry.icon)
   const autoIcon = typeof entry.autoIcon === "boolean" ? entry.autoIcon : undefined
+  const autoSyncKeys = configuredAutoSync(entry)
   const nativeDefaults = sanitizeNativeConfig(entry.nativeDefaults)
   return {
     id, name, explicitName: Boolean(rawName), site, icon, autoIcon,
+    ...(autoSyncKeys !== undefined ? { autoSyncKeys } : {}),
     ...(entry.disabled === true ? { disabled: true } : {}),
     ...(Object.keys(nativeDefaults).length ? { nativeDefaults } : {}),
   }
@@ -1870,8 +1879,8 @@ async function nativeSettings(input, options, slots) {
   const page = /^[a-f0-9]{64}$/.test(lease?.key ?? "") &&
     Number.isFinite(lease.expires) && lease.expires > now && lease.expires <= now + 20 * 60_000
   const globalNativeDefaults = sanitizeNativeConfig(options?.nativeDefaults)
-  const automatic = globalNativeDefaults.autoSyncKeys === true ||
-    slots.some((slot) => !slot.disabled && slot.nativeDefaults?.autoSyncKeys === true)
+  const globalAutoSyncKeys = configuredAutoSync(options) === true
+  const automatic = globalAutoSyncKeys || slots.some((slot) => !slot.disabled && slot.autoSyncKeys === true)
   if (!page && !automatic) {
     scheduleNativeSync(input.directory)
     return
@@ -1885,7 +1894,7 @@ async function nativeSettings(input, options, slots) {
 
   const accountSettings = createAccountSettings({
     input, slots, extractRawEmail, formatAccountLabel, nativeProtocol, nativeProtocols, credentialsChanged, credentialUpdate,
-    globalNativeDefaults,
+    globalNativeDefaults, globalAutoSyncKeys,
     fetchNativeModels,
     readUsage: (auth, opts) => usageOnce(auth, opts),
     readRechargeRate: (target, opts) => readSiteRechargeRate(target, opts),
