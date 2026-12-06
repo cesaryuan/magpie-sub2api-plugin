@@ -83,6 +83,10 @@
           <input type="checkbox" id="auto-sync-default">
           <span id="auto-sync-default-label">默认开启</span>
         </label>
+        <label class="sync-site-row sync-interval-row">
+          <span id="auto-sync-interval-label">同步间隔（分钟）</span>
+          <input type="number" id="auto-sync-interval" class="sync-interval-input" min="1" step="1" inputmode="numeric">
+        </label>
         <div id="auto-sync-sites" class="sync-site-list"></div>
       </div>
       <div class="native-dialog-bar sync-settings-actions">

@@ -668,6 +668,7 @@ function bootUiDom({
     'native-dialog-cancel', 'native-dialog-save',
     'auto-sync-dialog', 'auto-sync-title', 'auto-sync-hint', 'auto-sync-error',
     'auto-sync-default', 'auto-sync-default-label', 'auto-sync-sites', 'auto-sync-cancel', 'auto-sync-save',
+    'auto-sync-interval', 'auto-sync-interval-label',
   ]) {
     byId[id] = new FakeElement(id.includes('dialog') || id === 'confirmation' ? 'dialog' : 'div', id);
   }
@@ -801,11 +802,19 @@ test('scheduled sync saves independent site choices and preserves a site draft',
   dom.byId['btn-auto-sync'].click();
   assert.equal(dom.byId['auto-sync-dialog'].open, true);
   assert.equal(dom.byId['auto-sync-default'].checked, true);
+  const interval = dom.byId['auto-sync-interval'];
+  assert.equal(interval.value, '180');
   const selections = dom.findAll(dom.byId['auto-sync-sites'], (element) => element.tagName === 'SELECT');
   assert.deepEqual(selections.map((select) => select.value), ['off', '']);
   selections[0].value = '';
   selections[1].value = 'on';
   dom.byId['auto-sync-default'].checked = false;
+  interval.value = '2.5';
+  dom.byId['auto-sync-save'].click();
+  assert.equal(dom.byId['auto-sync-dialog'].open, true);
+  assert.match(dom.byId['auto-sync-error'].textContent, /整数分钟/);
+  assert.equal(dom.getOptions().autoSyncIntervalMinutes, undefined);
+  interval.value = '45';
   dom.byId['auto-sync-save'].click();
   await dom.flushAsync();
 
@@ -813,11 +822,14 @@ test('scheduled sync saves independent site choices and preserves a site draft',
   assert.equal(dom.byId['sites-list'].children.length, 3);
   const saved = dom.getOptions();
   assert.equal(saved.autoSyncKeys, false);
+  assert.equal(saved.autoSyncIntervalMinutes, 45);
   assert.deepEqual(saved.nativeDefaults, { topUpRate: 0.1 });
   assert.deepEqual(saved.sites.map((site) => site.id), ['relay', 'other']);
   assert.deepEqual(saved.sites[0].nativeDefaults, { modelSelection: 'free' });
   assert.equal(saved.sites[0].autoSyncKeys, undefined);
   assert.equal(saved.sites[1].autoSyncKeys, true);
+  dom.byId['btn-auto-sync'].click();
+  assert.equal(interval.value, '45');
 });
 
 test('native settings modal updates rateReadHours in-place without recreating input, excludes hidden rateReadHours, and surfaces save errors', async () => {

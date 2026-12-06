@@ -1476,6 +1476,10 @@ body {
   margin-top: 0;
 }
 
+.sync-interval-row {
+  margin-top: 12px;
+}
+
 .sync-site-row {
   display: flex;
   align-items: center;
@@ -1490,7 +1494,8 @@ body {
   overflow-wrap: anywhere;
 }
 
-.sync-site-select {
+.sync-site-select,
+.sync-interval-input {
   max-width: 55%;
   min-height: 32px;
   color: var(--s2a-ink);
@@ -1499,6 +1504,10 @@ body {
   border-radius: 6px;
   font: inherit;
   padding: 3px 6px;
+}
+
+.sync-interval-input {
+  width: 7em;
 }
 
 .native-dialog-bar.sync-settings-actions {

@@ -49,8 +49,8 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   const timers = []
   const realTimeout = globalThis.setTimeout
   t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
-    if (delay !== 60_000 && delay !== 60 * 60_000) return realTimeout(callback, delay, ...args)
-    timers.push(() => callback(...args))
+    if (![60_000, 180 * 60_000, 25 * 60_000].includes(delay)) return realTimeout(callback, delay, ...args)
+    timers.push({ delay, run: () => callback(...args) })
     return { unref: () => {} }
   })
 
@@ -84,25 +84,35 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   assert.equal(timers.length, 0)
 
   await Sub2APIPlugin(input, { ...options, autoSyncKeys: true })
-  await timers.shift()()
+  const first = timers.shift()
+  assert.equal(first.delay, 60_000)
+  await first.run()
   assert.deepEqual(requestedSites, [])
+  const defaultRun = timers.shift()
+  assert.equal(defaultRun.delay, 180 * 60_000)
+
+  await Sub2APIPlugin(input, { ...options, autoSyncKeys: true, autoSyncIntervalMinutes: 25 })
   fs.writeFileSync(gatewayFile, JSON.stringify({ pid: process.ppid }))
-  await timers.shift()()
+  await defaultRun.run()
+  assert.deepEqual(requestedSites, [])
+  await timers.shift().run()
   assert.deepEqual(requestedSites, [sites[0].site])
   assert.deepEqual(providers().find((p) => p.id === "sub2api-auto-1").keys.map((entry) => entry.key), ["fixture-key-7"])
   assert.equal(providers().find((p) => p.id === "sub2api-auto-9").key, "fixture-key-9")
   assert.equal(providers().find((p) => p.id === "sub2api-manual-2").key, "fixture-key-2")
 
   unavailable = true
-  await timers.shift()()
+  const scheduled = timers.shift()
+  assert.equal(scheduled.delay, 25 * 60_000)
+  await scheduled.run()
   assert.equal(providers().find((p) => p.id === "sub2api-auto-9").key, "fixture-key-9")
   unavailable = false
   items = [key(1, 1), key(7, 1)]
-  await timers.shift()()
+  await timers.shift().run()
   assert.equal(providers().find((p) => p.id === "sub2api-auto-9").key, "")
 
   const requestsBeforeDisable = requestedSites.length
   await Sub2APIPlugin(input, options)
-  await timers.shift()()
+  await timers.shift().run()
   assert.equal(requestedSites.length, requestsBeforeDisable)
 })

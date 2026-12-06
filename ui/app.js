@@ -4,6 +4,8 @@
   const DEFAULT_ID = "sub2api";
   const MAX_SITES = 17;
   const NATIVE_SYNC_PORT = 38974;
+  const NATIVE_SYNC_DEFAULT_MINUTES = 180;
+  const NATIVE_SYNC_MAX_MINUTES = Math.floor(0x7fffffff / 60_000);
   const MODES = ["plugin", "group", "site"];
   const CHANGE_ACTIONS = ["created", "updated", "deleted"];
 
@@ -158,8 +160,10 @@
       expandAria: "展开或收起站点详情",
       globalNativeBtn: "供应商配置",
       autoSyncTitle: "定时同步",
-      autoSyncHint: "Magpie 网关运行时，每小时同步原生供应商的站点 Key。",
+      autoSyncHint: "Magpie 网关运行时，定期同步原生供应商的站点 Key。",
       autoSyncDefault: "默认启用",
+      autoSyncInterval: "同步间隔（分钟）",
+      autoSyncIntervalError: (max) => `请输入 1 到 ${max} 之间的整数分钟。`,
       autoSyncInherit: "继承默认",
       autoSyncOn: "开启",
       autoSyncOff: "关闭",
@@ -466,8 +470,10 @@
       expandAria: "Expand or collapse site details",
       globalNativeBtn: "Provider config",
       autoSyncTitle: "Scheduled sync",
-      autoSyncHint: "Sync site keys for native providers hourly while the Magpie gateway runs.",
+      autoSyncHint: "Sync site keys for native providers while the Magpie gateway runs.",
       autoSyncDefault: "Enable by default",
+      autoSyncInterval: "Sync interval (minutes)",
+      autoSyncIntervalError: (max) => `Enter a whole number of minutes from 1 to ${max}.`,
       autoSyncInherit: "Use default",
       autoSyncOn: "On",
       autoSyncOff: "Off",
@@ -1071,6 +1077,11 @@
     return typeof previous === "boolean" ? previous : undefined;
   }
 
+  /** Check a whole-minute interval against the runtime timer's range. */
+  function validAutoSyncInterval(minutes) {
+    return Number.isInteger(minutes) && minutes >= 1 && minutes <= NATIVE_SYNC_MAX_MINUTES;
+  }
+
   function normalizeRowSnapshot(row) {
     const siteCheck = validateSiteUrl(row.site);
     return {
@@ -1462,6 +1473,8 @@
     syncError: document.getElementById("auto-sync-error"),
     syncDefault: document.getElementById("auto-sync-default"),
     syncDefaultLabel: document.getElementById("auto-sync-default-label"),
+    syncInterval: document.getElementById("auto-sync-interval"),
+    syncIntervalLabel: document.getElementById("auto-sync-interval-label"),
     syncSites: document.getElementById("auto-sync-sites"),
     syncCancel: document.getElementById("auto-sync-cancel"),
     syncSave: document.getElementById("auto-sync-save"),
@@ -1810,11 +1823,14 @@
 
   // ---- Persistence Helpers ----
 
-  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false, onError = null, globalAutoSyncKeys } = {}) {
+  async function persistSiteRows(targetRows, {
+    successMessage = "", savedKey = "", silentError = false, onError = null, globalAutoSyncKeys, autoSyncIntervalMinutes,
+  } = {}) {
     const dict = t();
     const { name, site, id, icon, autoIcon, disabled, sites, ...retained } = options;
     const autoSyncKeys = globalAutoSyncKeys ?? configuredAutoSync(options);
     if (autoSyncKeys !== undefined) retained.autoSyncKeys = autoSyncKeys;
+    if (autoSyncIntervalMinutes !== undefined) retained.autoSyncIntervalMinutes = autoSyncIntervalMinutes;
     // Move the old global switch out of the provider defaults the next time options are saved.
     if (retained.nativeDefaults && Object.prototype.hasOwnProperty.call(retained.nativeDefaults, "autoSyncKeys")) {
       const { autoSyncKeys: previous, ...defaults } = retained.nativeDefaults;
@@ -2862,6 +2878,7 @@
     const autoSyncKeys = configuredAutoSync(options);
     return {
       ...(autoSyncKeys !== undefined ? { autoSyncKeys } : {}),
+      ...(validAutoSyncInterval(options.autoSyncIntervalMinutes) ? { autoSyncIntervalMinutes: options.autoSyncIntervalMinutes } : {}),
       ...(Object.keys(nd).length ? { nativeDefaults: nd } : {}),
       ...rowsToOptions(rows),
     };
@@ -2923,6 +2940,12 @@
     return ok;
   }
 
+  /** Show validation and save errors next to the scheduling controls. */
+  function setSyncError(message = "") {
+    el.syncError.textContent = message;
+    el.syncError.classList.toggle("show", Boolean(message));
+  }
+
   /** Open the scheduling dialog using the saved site list so unsaved site edits stay separate. */
   function openSyncSettings() {
     const dict = t();
@@ -2930,10 +2953,13 @@
     el.syncHint.textContent = dict.autoSyncHint;
     el.syncDefaultLabel.textContent = dict.autoSyncDefault;
     el.syncDefault.checked = configuredAutoSync(options) === true;
+    el.syncIntervalLabel.textContent = dict.autoSyncInterval;
+    el.syncInterval.max = NATIVE_SYNC_MAX_MINUTES;
+    const minutes = options.autoSyncIntervalMinutes;
+    el.syncInterval.value = String(validAutoSyncInterval(minutes) ? minutes : NATIVE_SYNC_DEFAULT_MINUTES);
     el.syncCancel.textContent = dict.cancel;
     el.syncSave.textContent = dict.save;
-    el.syncError.classList.remove("show");
-    el.syncError.textContent = "";
+    setSyncError();
     el.syncSites.replaceChildren();
     syncOverrideInputs.clear();
     for (const row of rows) {
@@ -2964,23 +2990,27 @@
   /** Save only the schedule and saved site values, leaving inline site drafts unsaved. */
   async function saveSyncSettings() {
     if (el.syncSave.disabled) return;
+    const minutes = Number(el.syncInterval.value);
+    if (!validAutoSyncInterval(minutes)) {
+      setSyncError(t().autoSyncIntervalError(NATIVE_SYNC_MAX_MINUTES));
+      el.syncInterval.focus();
+      return;
+    }
     const commitRows = rows.filter((row) => !row.isDraft && row._saved).map((row) => {
       const saved = savedSiteRow(row);
       const value = syncOverrideInputs.get(row._key)?.value;
       if (value !== undefined) saved.autoSyncKeys = value === "" ? undefined : value === "on";
       return saved;
     });
-    el.syncError.classList.remove("show");
+    setSyncError();
     el.syncSave.disabled = true;
     el.syncCancel.disabled = true;
     try {
       const ok = await persistSiteRows(commitRows, {
         globalAutoSyncKeys: el.syncDefault.checked,
+        autoSyncIntervalMinutes: minutes,
         successMessage: t().autoSyncSaved,
-        onError(message) {
-          el.syncError.textContent = message;
-          el.syncError.classList.add("show");
-        },
+        onError: setSyncError,
       });
       if (ok) el.syncDialog.close();
     } finally {

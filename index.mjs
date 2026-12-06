@@ -48,7 +48,9 @@ const ROUTE_CACHE_LIMIT = 32
 const routeCache = new Map()
 const NATIVE_SYNC_PORT = 38974
 const NATIVE_SYNC_FIRST = 60_000
-const NATIVE_SYNC_EVERY = 60 * 60_000
+const NATIVE_SYNC_DEFAULT_MINUTES = 180
+// Longer delays overflow the runtime's signed millisecond timer and fire almost immediately.
+const NATIVE_SYNC_MAX_MINUTES = Math.floor(0x7fffffff / 60_000)
 const nativeSyncJobs = new Map()
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
@@ -1847,11 +1849,14 @@ function ownsNativeSync(configDir) {
   }
 }
 
-/** Schedule one hourly job per config directory and wait for each pass before arming the next. */
-function scheduleNativeSync(configDir, refresh, log) {
+/** Schedule one job per config directory and wait for each pass before arming the next. */
+function scheduleNativeSync(configDir, refresh, log, intervalMinutes) {
   clearTimeout(nativeSyncJobs.get(configDir)?.timer)
   nativeSyncJobs.delete(configDir)
   if (!refresh) return
+  const minutes = Number.isInteger(intervalMinutes) && intervalMinutes > 0 && intervalMinutes <= NATIVE_SYNC_MAX_MINUTES
+    ? intervalMinutes
+    : NATIVE_SYNC_DEFAULT_MINUTES
   const job = { timer: null }
   nativeSyncJobs.set(configDir, job)
 
@@ -1864,7 +1869,7 @@ function scheduleNativeSync(configDir, refresh, log) {
       log("原生卡 Key 自动同步无法读取插件账号，下一轮将重试", "warn")
     }
     if (nativeSyncJobs.get(configDir) === job) {
-      job.timer = setTimeout(run, NATIVE_SYNC_EVERY).unref()
+      job.timer = setTimeout(run, minutes * 60_000).unref()
     }
   }
 
@@ -1917,7 +1922,7 @@ async function nativeSettings(input, options, slots) {
       return { type: "api", key: result.key, metadata: result.metadata }
     },
   })
-  scheduleNativeSync(input.directory, automatic ? accountSettings.refreshNativeCards : null, log)
+  scheduleNativeSync(input.directory, automatic ? accountSettings.refreshNativeCards : null, log, options?.autoSyncIntervalMinutes)
   if (!page) return
   const configured = Number(options?.nativeSyncPort)
   const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT
