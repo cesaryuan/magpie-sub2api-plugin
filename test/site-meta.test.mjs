@@ -337,3 +337,36 @@ test('boot uses local disk/auth cache without blocking network fetches and refre
     q.restore();
   }
 });
+
+test('validateIconValue allows fcdn/fd hostnames while rejecting IPv6 ULA and IPv4-mapped literals', () => {
+  assert.equal(validateIconValue('https://fcdn.example.com/icon.png'), 'https://fcdn.example.com/icon.png');
+  assert.equal(validateIconValue('https://fd.example.org/logo.svg'), 'https://fd.example.org/logo.svg');
+  assert.equal(validateIconValue('https://[fc00::1]/icon.png'), '');
+  assert.equal(validateIconValue('https://[fd12:3456::1]/icon.png'), '');
+  assert.equal(validateIconValue('https://[::1]/icon.png'), '');
+  assert.equal(validateIconValue('https://[::ffff:127.0.0.1]/icon.png'), '');
+  assert.equal(validateIconValue('https://[::ffff:10.0.0.1]/icon.png'), '');
+});
+
+test('discoverSiteIcon resolves relative 3xx Location redirects against external CDN URL', async () => {
+  const q = mockFetch(async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${SITE}/api/v1/settings/public`) {
+      return envelope({ site_name: 'CDN Test', site_logo: 'https://cdn.example.net/assets/logo' });
+    }
+    if (url === 'https://cdn.example.net/assets/logo') {
+      return new Response(null, { status: 302, headers: { location: 'v2/badge.png' } });
+    }
+    if (url === 'https://cdn.example.net/assets/v2/badge.png') {
+      return new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+  try {
+    const meta = await discoverSiteIcon(SITE, { fetchImpl: q.fetchImpl });
+    assert.ok(q.calls.some((call) => String(call.input) === 'https://cdn.example.net/assets/v2/badge.png'));
+    assert.ok(meta.icon.startsWith('data:image/png;base64,'));
+  } finally {
+    q.restore();
+  }
+});

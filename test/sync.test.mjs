@@ -557,3 +557,31 @@ test('concurrent expired accounts share one renewal and one key snapshot write',
     assert.equal(q.calls.filter((call) => String(call.input).includes('/api/v1/keys?')).length, 1);
   } finally { q.restore(); }
 });
+
+test('runPanelSync retains rotated tokens when /groups/available fails after a token refresh', async () => {
+  const saves = [];
+  const value = await pluginModule(
+    { magpie: true, client: { auth: { set: async (request) => { saves.push(request); } } } },
+    { icon: 'data:image/png;base64,iVBOR' }
+  );
+  const auth = panelAuth({ key: MODEL_KEY }, {
+    site: `${SITE}/groups-refresh-fail`,
+    apiKeyId: 11,
+    apiPlatform: 'anthropic',
+    siteName: 'Sync Site',
+  });
+  const q = mockFetch(
+    keysPage([keyItem({ id: 11, key: MODEL_KEY })]),
+    rejection(401, { code: 401, message: 'expired' }),
+    envelope({ access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600, token_type: 'Bearer' }),
+    rejection(500, { code: 1, message: 'groups unavailable' }),
+    list([{ id: 'stable-model' }])
+  );
+  try {
+    const models = await value.provider.models({}, { auth });
+    assert.deepEqual(Object.keys(models), ['stable-model']);
+    assert.equal(saves.length, 1);
+    assert.equal(saves[0].body.metadata.accessToken, NEW_ACCESS);
+    assert.equal(saves[0].body.metadata.refreshToken, NEW_REFRESH);
+  } finally { q.restore(); }
+});

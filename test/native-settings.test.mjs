@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { Readable } from "node:stream"
 import { parsePaymentRechargeRate, readSiteRechargeRate } from "../internal.mjs"
 import { applyNativeProviders, magpieKeyId, planNativeProviders } from "../native-providers.mjs"
 import { createNativeSettings, externalOpenCommand, resolveKeysPageUrl } from "../native-settings.mjs"
@@ -1860,4 +1861,178 @@ test("autoReadTopUpRate probes recharge rate on first login and ignores failures
   assert.equal(rateCalls.length, 0)
   assert.equal("autoTopUpRate" in presetPlan, false)
   assert.equal("autoTopUpRate" in clearedPlan, false)
+})
+
+test("createAccountSettings prefers non-archived entries, normalizes flat sessionAuth, and strips stale fields on disable", async (t) => {
+  const { configDir } = fixture(t)
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const flatSite = "https://flat.example.test"
+  const email = "flat@example.test"
+  const accountHash = createHash("sha256").update(JSON.stringify([flatSite, email.toLowerCase()])).digest("hex").slice(0, 24)
+  const archivedId = `native-sub2api-session#${accountHash}`
+  fs.writeFileSync(authFile, JSON.stringify({
+    [archivedId]: {
+      type: "api",
+      key: "",
+      site: flatSite,
+      email,
+      accessToken: "archived-stale-token",
+      refreshToken: "archived-stale-refresh",
+    },
+    "sub2api-legacy": {
+      type: "api",
+      key: "",
+      metadata: [],
+      site: flatSite,
+      email,
+      username: "flat-user",
+      accessToken: "live-flat-token",
+      refreshToken: "live-flat-refresh",
+      expiresAt: Date.now() + 60_000,
+      apiKeys: [{ id: 5, key: "sk-flat-5" }],
+      apiKeyId: 5,
+      apiPlatform: "anthropic",
+      modelRoutes: { "m": { keys: ["5"] } },
+      nativeCards: ["card-1"],
+    },
+  }))
+
+  let seenReadToken = ""
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            fs.writeFileSync(authFile, JSON.stringify({ ...data, [id]: body }))
+          },
+          async remove({ path: { id } }) {
+            const data = JSON.parse(fs.readFileSync(authFile, "utf8"))
+            delete data[id]
+            fs.writeFileSync(authFile, JSON.stringify(data))
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-slot", name: "Flat Relay", site: flatSite }],
+    async readKeys(auth) {
+      seenReadToken = auth.accessToken || auth.metadata?.accessToken || ""
+      return { auth, keys: [{ id: 5, name: "k", key: "sk-flat-5", groupId: 1, groupName: "G1", protocol: "anthropic", usable: true }] }
+    },
+    nativeProtocol(_a, k) { return k.protocol },
+    extractRawEmail(auth) { return auth.metadata?.email || auth.metadata?.loginEmail || auth.email || "" },
+    formatAccountLabel(e, s) { return `${e} · ${s}` },
+  })
+
+  const listed = settings.list()
+  const account = listed.accounts.find((entry) => entry.site === flatSite)
+  assert.ok(account)
+
+  const panelPlan = await settings.prepare({ account: account.id, slot: "sub2api-slot", mode: "panel" })
+  assert.equal(seenReadToken, "live-flat-token")
+  await settings.apply(panelPlan)
+  let stored = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  const liveEntry = Object.values(stored).find((entry) => entry?.metadata?.sub2apiMode === "panel")
+  assert.ok(liveEntry)
+  assert.equal(liveEntry.metadata.accessToken, "live-flat-token")
+  assert.equal(liveEntry.metadata.refreshToken, "live-flat-refresh")
+  for (const stale of ["email", "username", "accessToken", "refreshToken", "site", "apiKeys", "apiKeyId", "apiPlatform", "modelRoutes"]) {
+    assert.equal(stale in liveEntry, false, `panel entry should drop top-level ${stale}`)
+  }
+  for (const apiField of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes"]) {
+    assert.equal(apiField in liveEntry.metadata, false, `panel metadata should drop ${apiField}`)
+  }
+
+  // Re-seed flat auth with array metadata to verify prepareDisable migration & cleanup too
+  fs.writeFileSync(authFile, JSON.stringify({
+    "sub2api-flat": {
+      type: "api",
+      key: "sk-flat-5",
+      metadata: [],
+      site: flatSite,
+      email,
+      loginEmail: email,
+      accessToken: "disable-flat-token",
+      refreshToken: "disable-flat-refresh",
+      sub2apiSlot: "sub2api-flat",
+      sub2apiMode: "plugin",
+      apiKeys: [{ id: 5 }],
+      apiPlatform: "anthropic",
+      nativeCards: ["card-1"],
+    },
+  }))
+  const disableAcc = settings.list().accounts.find((entry) => entry.site === flatSite)
+  const disablePlan = await settings.prepare({ account: disableAcc.id, mode: "disable" })
+  await settings.apply(disablePlan)
+  stored = JSON.parse(fs.readFileSync(authFile, "utf8"))
+  const disabledEntry = stored[`native-sub2api-session#${disableAcc.id}`]
+  assert.ok(disabledEntry)
+  assert.equal(Array.isArray(disabledEntry.metadata), false)
+  assert.equal(disabledEntry.metadata.accessToken, "disable-flat-token")
+  for (const stale of ["email", "accessToken", "refreshToken", "site", "loginEmail", "sub2apiSlot", "sub2apiMode", "apiKeys", "apiPlatform", "nativeCards"]) {
+    assert.equal(stale in disabledEntry, false, `disabled entry should drop top-level ${stale}`)
+  }
+})
+
+test("createNativeSettings classifies TimeoutError, AbortError, and filesystem errno codes accurately", async () => {
+  const key = "b".repeat(64)
+  let nextError = new DOMException("timed out", "TimeoutError")
+  const server = createNativeSettings({
+    key,
+    expires: Date.now() + 60_000,
+    list: () => ({ sites: [], accounts: [] }),
+    prepare: () => { throw nextError },
+    apply: () => {},
+  })
+
+  async function postPreview() {
+    const req = Readable.from([Buffer.from(JSON.stringify({ account: "a", mode: "group" }))])
+    req.method = "POST"
+    req.url = "/api/preview"
+    req.headers = {
+      host: "127.0.0.1:4321",
+      origin: "null",
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    }
+    req.socket = { remoteAddress: "127.0.0.1", localPort: 4321 }
+    return await new Promise((resolve) => {
+      const res = {
+        statusCode: 200,
+        headers: {},
+        chunks: [],
+        writeHead(code, hdrs = {}) {
+          this.statusCode = code
+          Object.assign(this.headers, hdrs)
+          return this
+        },
+        setHeader(name, value) {
+          this.headers[String(name).toLowerCase()] = value
+        },
+        end(chunk) {
+          if (chunk) this.chunks.push(Buffer.from(chunk))
+          resolve({
+            status: this.statusCode,
+            body: JSON.parse(Buffer.concat(this.chunks).toString("utf8")),
+          })
+        },
+      }
+      server.emit("request", req, res)
+    })
+  }
+
+  const timedOut = await postPreview()
+  assert.equal(timedOut.status, 400)
+  assert.equal(timedOut.body.error, "请求超时，请稍后重试")
+
+  nextError = new DOMException("aborted", "AbortError")
+  const aborted = await postPreview()
+  assert.equal(aborted.status, 400)
+  assert.equal(aborted.body.error, "请求已取消")
+
+  nextError = Object.assign(new Error("permission denied"), { code: "EACCES" })
+  const eacces = await postPreview()
+  assert.equal(eacces.status, 400)
+  assert.equal(eacces.body.error, "无法读取或写入供应商配置，请检查 Magpie 配置目录的权限")
 })

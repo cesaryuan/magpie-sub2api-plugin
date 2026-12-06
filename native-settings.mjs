@@ -190,22 +190,40 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
       }
       return json(405, { error: "请求方式不受支持" })
     } catch (error) {
-      const message = error.code && !(error instanceof ApiError)
-        ? "无法读取或写入供应商配置，请检查 Magpie 配置目录的权限"
-        : error.message
+      const message = error instanceof ApiError
+        ? error.message
+        : error?.name === "TimeoutError"
+          ? "请求超时，请稍后重试"
+          : error?.name === "AbortError"
+            ? "请求已取消"
+            : typeof error?.code === "string" && /^E[A-Z0-9]+$/.test(error.code)
+              ? "无法读取或写入供应商配置，请检查 Magpie 配置目录的权限"
+              : (error?.message || "操作失败")
       return json(400, { error: message })
     }
   })
 }
 
+const activeServers = new Map()
+
 /** Listen only on loopback, retrying briefly while a previous Magpie host exits. */
 export async function startNativeSettings(context, port, log) {
+  const prev = activeServers.get(port)
+  if (prev) {
+    activeServers.delete(port)
+    prev.closeAllConnections?.()
+    await new Promise((resolve) => prev.close(() => resolve()))
+  }
   for (let attempt = 0; attempt < 8; attempt++) {
     const server = createNativeSettings(context)
     try {
       await new Promise((resolve, reject) => {
         server.once("error", reject)
         server.listen(port, "127.0.0.1", resolve)
+      })
+      activeServers.set(port, server)
+      server.once("close", () => {
+        if (activeServers.get(port) === server) activeServers.delete(port)
       })
       server.unref()
       return

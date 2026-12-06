@@ -70,6 +70,7 @@ export function createAccountSettings({
   function knownCardsFor(entries) {
     const groups = {}
     const topUpRates = {}
+    const imageModels = {}
     let siteCard = ""
     for (const entry of entries ?? []) {
       const saved = meta(entry.auth, "nativeCards")
@@ -85,12 +86,16 @@ export function createAccountSettings({
           if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) topUpRates[id] = rate
         }
       }
+      for (const [id, models] of Object.entries(saved.imageModels ?? {})) {
+        if (Array.isArray(models)) imageModels[id] = models.filter((model) => typeof model === "string" && model)
+      }
     }
     if (!siteCard && !Object.keys(groups).length) return null
     return {
       ...(siteCard ? { site: siteCard } : {}),
       ...(Object.keys(groups).length ? { groups } : {}),
       ...(Object.keys(topUpRates).length ? { topUpRates } : {}),
+      ...(Object.keys(imageModels).length ? { imageModels } : {}),
     }
   }
 
@@ -559,8 +564,8 @@ export function createAccountSettings({
     const rawMeta = baseAuth.metadata && typeof baseAuth.metadata === "object" && !Array.isArray(baseAuth.metadata)
       ? { ...baseAuth.metadata }
       : {}
-    if (!baseAuth.metadata || typeof baseAuth.metadata !== "object") {
-      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName"]) {
+    if (!baseAuth.metadata || typeof baseAuth.metadata !== "object" || Array.isArray(baseAuth.metadata)) {
+      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
         if (baseAuth[field] !== undefined && rawMeta[field] === undefined) rawMeta[field] = baseAuth[field]
         delete baseAuth[field]
       }
@@ -627,13 +632,16 @@ export function createAccountSettings({
   }
 
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
-  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, autoReadTopUpRate }) {
+  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, autoReadTopUpRate }, { automatic = false } = {}) {
     if (mode === "delete") return prepareDelete(selected)
     if (mode === "disable") return prepareDisable(selected, slotId)
     let found = state()
     const current = found.accounts.get(selected)
     const signal = AbortSignal.timeout(45_000)
-    const source = current?.entries.find((entry) => entry.configured) || current?.entries[0]
+    const source = current?.entries.find((entry) => entry.configured)
+      || current?.entries.find((entry) => !entry.archived)
+      || current?.entries[0]
+    if (automatic && (!source?.archived || meta(source.auth, "sub2apiMode") !== mode)) return null
     if (selected && !source) throw new Error("该账号已退出，请重新登录")
     let site, auth
     if (source) {
@@ -701,8 +709,10 @@ export function createAccountSettings({
     }
 
     if (slot?.disabled) {
+      if (automatic) return null
       throw new Error("该站点已禁用，请先启用站点")
     }
+    if (automatic && !(slot?.nativeDefaults?.autoSyncKeys ?? globalNativeDefaults.autoSyncKeys)) return null
 
     if (mode === "plugin" && !slot) {
       const hasPinnedForSite = pinnedSlots.some((s) => s.site === site)
@@ -720,8 +730,11 @@ export function createAccountSettings({
       slotId: slot?.id || "", slotPinned: Boolean(slot?.site), knownCards, otherKnownIds, otherBaseIds,
       allowUntracked: allowUntrackedCards(previous),
     }
+    const nativeModes = existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)
     const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
-      existingNativeModes(dir, site, email.toLowerCase(), lookupOpts).some((kind) => kind !== mode)
+      nativeModes.some((kind) => kind !== mode)
+    // A scheduled refresh must follow the saved mode and must not recreate a manually removed last card.
+    if (automatic && (switching || !nativeModes.includes(mode))) return null
     let expectedSource = source?.auth
     // Preview may renew a rotating Sub2API token. Save the renewal only for the
     // current login, even if the user cancels the provider changes.
@@ -788,13 +801,26 @@ export function createAccountSettings({
       const inlined = await inlineIconValue(icon, site, { signal, timeoutMs: 4_000 })
       if (inlined) icon = inlined
     }
+    const baseAuth = sessionAuth && typeof sessionAuth === "object" ? { ...sessionAuth } : {}
+    const rawMeta = baseAuth.metadata && typeof baseAuth.metadata === "object" && !Array.isArray(baseAuth.metadata)
+      ? { ...baseAuth.metadata }
+      : {}
+    if (!baseAuth.metadata || typeof baseAuth.metadata !== "object" || Array.isArray(baseAuth.metadata)) {
+      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
+        if (baseAuth[field] !== undefined && rawMeta[field] === undefined) rawMeta[field] = baseAuth[field]
+        delete baseAuth[field]
+      }
+    }
+    for (const field of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes"]) {
+      delete baseAuth[field]
+    }
     const name = slot?.explicitName ? slot.name : siteName || new URL(site).host
-    const metadata = { ...sessionAuth.metadata, site, loginEmail: email, sub2apiMode: mode,
+    const metadata = { ...rawMeta, site, loginEmail: email, sub2apiMode: mode,
       ...(slot ? { sub2apiSlot: slot.id } : {}),
       ...(siteName ? { siteName } : {}),
       ...(icon ? { siteIcon: compactPersistedIcon(icon) } : {}) }
     if (!slot) delete metadata.sub2apiSlot
-    const next = { ...sessionAuth, metadata }
+    const next = { ...baseAuth, metadata }
     if (mode === "plugin") {
       Object.assign(next, makePluginAuth(next, result.keys, result.selected, email))
     } else {
@@ -827,10 +853,12 @@ export function createAccountSettings({
       ? { ...(slot?.nativeDefaults || {}), topUpRate: autoTopUpRate }
       : slot?.nativeDefaults
     const nativeConfig = resolveNativeConfig(globalNativeDefaults, effectiveSlotDefaults)
-    let modelsByTarget = null
-    if (mode !== "plugin" && keysWithProtocol.length && nativeConfig.effective.modelSelection === "all" && typeof fetchNativeModels === "function") {
+    let discoveredModels
+    if (mode !== "plugin" && keysWithProtocol.length && typeof fetchNativeModels === "function") {
       try {
-        modelsByTarget = await fetchNativeModels(site, keysWithProtocol, mode, { signal })
+        discoveredModels = await fetchNativeModels(site, keysWithProtocol, mode, {
+          signal, includeChat: nativeConfig.effective.modelSelection === "all",
+        })
       } catch {}
     }
 
@@ -838,7 +866,7 @@ export function createAccountSettings({
       configDir: dir, site, identity: email.toLowerCase(), name, icon,
       keys: keysWithProtocol,
       mode, prune: prune === true, exclusive: true, pluginCards: cards,
-      ...lookupOpts, nativeConfig, modelsByTarget,
+      ...lookupOpts, nativeConfig, ...discoveredModels,
     })
     if (plan.nativeCards && Object.keys(plan.nativeCards).length) {
       next.metadata.nativeCards = plan.nativeCards
@@ -909,5 +937,24 @@ export function createAccountSettings({
     return task
   }
 
-  return { list, siteMetaList: fetchSiteMetaList, balances, siteRechargeRate, prepare, apply }
+  /** Refresh previously generated native cards via the same authoritative snapshot and save as manual sync. */
+  async function refreshNativeCards(log) {
+    for (const [id, { site, entries }] of state().accounts) {
+      const archive = entries.find((entry) => entry.archived)
+      const mode = meta(archive?.auth, "sub2apiMode")
+      if (mode !== "site" && mode !== "group") continue
+      const host = new URL(site).host
+      try {
+        const entry = await prepare({ account: id, mode }, { automatic: true })
+        if (!entry || (!entry.plan.configChanged && !entry.plan.imageSettings)) continue
+        await apply(entry)
+        const { created, updated } = entry.changes
+        log(`${host} 原生卡 Key 已自动同步，新增 ${created.length} 张，更新 ${updated.length} 张`)
+      } catch {
+        log(`${host} 原生卡 Key 自动同步失败，可在站点设置中手动同步查看详情`, "warn")
+      }
+    }
+  }
+
+  return { list, siteMetaList: fetchSiteMetaList, balances, siteRechargeRate, prepare, apply, refreshNativeCards }
 }

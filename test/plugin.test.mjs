@@ -957,3 +957,80 @@ test('loader enforces the configured site path prefix and fails missing keys/ups
     assert.equal(q.calls.length, 1);
   } finally { q.restore(); }
 });
+
+test('loader routes >2MB request bodies via top-level model extraction without misreading nested model fields', async () => {
+  const { value } = await hooks();
+  const auth = {
+    type: 'api',
+    key: MODEL_KEY,
+    metadata: {
+      site: SITE,
+      accessToken: ACCESS,
+      protocol: 'auto',
+      apiKeys: [
+        { id: 11, key: MODEL_KEY, platform: 'anthropic', groupId: 1, unlimited: true, remaining: 0, active: true },
+        { id: 22, key: MODEL_KEY_TWO, platform: 'openai', groupId: 2, unlimited: true, remaining: 0 },
+      ],
+      modelRoutes: {
+        'g1:k11/shared-model': { model: 'shared-model', keys: ['11'], platform: 'anthropic' },
+        'g2:k22/shared-model': { model: 'shared-model', keys: ['22'], platform: 'openai' },
+      },
+    },
+  };
+  const bigPad = 'x'.repeat(2_200_000);
+  const payload = JSON.stringify({
+    messages: [{ role: 'user', content: bigPad, nested: { model: 'g2:k22/shared-model' } }],
+    model: 'g1:k11/shared-model',
+  });
+  assert.ok(payload.length > 2 * 1024 * 1024);
+  const q = mockFetch(new Response('big-ok'));
+  try {
+    const loader = await value.auth.loader(async () => auth);
+    const res = await loader.fetch(new Request(`${SITE}/v1/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    }));
+    assert.equal(await res.text(), 'big-ok');
+    assert.equal(q.calls.length, 1);
+    assert.equal(q.calls[0].input.headers.get('authorization'), `Bearer ${MODEL_KEY}`);
+    const forwarded = JSON.parse(await q.calls[0].input.text());
+    assert.equal(forwarded.model, 'shared-model');
+  } finally { q.restore(); }
+});
+
+test('authorize add matches 80-char truncated key names and preserves rotated tokens from group fetch', async () => {
+  const { value } = await hooks();
+  const method = value.auth.methods[0];
+  const longName = 'KeyPrefix-' + 'A'.repeat(90);
+  const truncatedName = longName.slice(0, 80);
+  const newKey = 'sk-synthetic-created-long-name';
+  const rotatedAccess = 'synthetic.jwt.access.rotated';
+  const rotatedRefresh = 'synthetic.jwt.refresh.rotated';
+  const old = keyItem({ id: 11, key: MODEL_KEY, group: { id: 1, platform: 'anthropic' } });
+  const added = keyItem({ id: 12, key: newKey, name: truncatedName, group: { id: 1, platform: 'anthropic' } });
+  const q = mockFetch(
+    envelope(authData()),
+    keysEnvelope([old]),
+    new Response(JSON.stringify({ code: 401, message: 'expired' }), { status: 401, headers: { 'content-type': 'application/json' } }),
+    envelope({ ...authData(), access_token: rotatedAccess, refresh_token: rotatedRefresh }),
+    envelope([{ id: 1, name: 'Group One', platform: 'anthropic', status: 'active' }]),
+    new TypeError('socket closed after create'),
+    keysEnvelope([old, added]),
+    list([{ id: 'claude-model' }]),
+    list([{ id: 'claude-model' }])
+  );
+  try {
+    const result = await method.authorize({
+      site: SITE, email: EMAIL, password: PASSWORD, operation: 'add', protocol: 'auto',
+      groupId: '1', keyName: longName,
+    }, {});
+    assert.equal(result.type, 'success');
+    assert.equal(result.key, newKey);
+    assert.equal(result.metadata.accessToken, rotatedAccess);
+    assert.equal(result.metadata.refreshToken, rotatedRefresh);
+    const refreshCalls = q.calls.filter((call) => String(call.input).endsWith('/api/v1/auth/refresh'));
+    assert.equal(refreshCalls.length, 1);
+    assert.equal(q.calls[6].init.headers.authorization, `Bearer ${rotatedAccess}`);
+  } finally { q.restore(); }
+});

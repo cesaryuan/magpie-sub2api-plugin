@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
+import { hostname } from "node:os"
 import path from "node:path"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey, geminiBase,
@@ -9,7 +10,7 @@ import {
 import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isImageOnlyModel } from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
 import { sanitizeNativeConfig } from "./native-config.mjs"
-import { groupKeys } from "./native-providers.mjs"
+import { groupKeys, openAIImageGroupStatus } from "./native-providers.mjs"
 import { startNativeSettings } from "./native-settings.mjs"
 import { createAccountSettings } from "./settings-accounts.mjs"
 
@@ -46,6 +47,9 @@ const GEMINI_ACTION_PATH = /^(.*\/v1(?:beta)?)\/models\/(.+):(streamGenerateCont
 const ROUTE_CACHE_LIMIT = 32
 const routeCache = new Map()
 const NATIVE_SYNC_PORT = 38974
+const NATIVE_SYNC_FIRST = 60_000
+const NATIVE_SYNC_EVERY = 60 * 60_000
+const nativeSyncJobs = new Map()
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const nonEmpty = (value) => typeof value === "string" && value.length > 0
@@ -417,10 +421,20 @@ async function saveRotatedCredentials(auth, source, save) {
 
 async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
   if (opts.enrichGroups !== true) return { auth, keys }
-  const needsRate = Array.isArray(keys) && keys.some((key) => key.usable && hasId(key.groupId) && key.rateMultiplier === undefined)
-  if (!needsRate) return { auth, keys }
+  // Some key lists return the multiplier but omit the platform needed for native routing.
+  const needsGroup = Array.isArray(keys) && keys.some((key) =>
+    key.usable && hasId(key.groupId) && (key.rateMultiplier === undefined || !key.platform),
+  )
+  if (!needsGroup) return { auth, keys }
+  let latestAuth = auth
   try {
-    const groupsResult = await readAvailableGroups(auth, { signal: opts.signal, save: opts.save })
+    const groupsResult = await readAvailableGroups(auth, {
+      signal: opts.signal,
+      async save(updated) {
+        latestAuth = updated
+        await opts.save?.(updated)
+      },
+    })
     const byGroup = new Map(groupsResult.groups.map((group) => [String(group.id), group]))
     for (const key of keys) {
       if (!hasId(key.groupId)) continue
@@ -430,9 +444,9 @@ async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
       if (!key.groupName && group.name) key.groupName = group.name
       if (!key.platform && group.platform) key.platform = group.platform
     }
-    return { auth: groupsResult.auth ?? auth, keys }
+    return { auth: groupsResult.auth ?? latestAuth, keys }
   } catch {
-    return { auth, keys }
+    return { auth: latestAuth, keys }
   }
 }
 
@@ -464,7 +478,7 @@ async function runPanelSync(auth, opts) {
   const selected = selectSyncedKey(usable, auth)
   const effective = cappedKeys(usable, selected?.id)
   const invalidateRoutes = routeKeySignature(savedApiKeys(auth)) !== routeKeySignature(effective)
-  const updated = syncedAuth(enriched.auth ?? auth, effective, selected, invalidateRoutes)
+  const updated = syncedAuth(enriched.auth ?? rotated ?? list.auth ?? auth, effective, selected, invalidateRoutes)
   if (invalidateRoutes) routeCache.delete(accountFingerprint(auth))
   if (authSyncChanged(auth, updated)) {
     try { await opts.save?.(updated) } catch {}
@@ -662,6 +676,101 @@ function bodyText(body) {
   return undefined
 }
 
+function skipJsonWs(text, pos) {
+  while (pos < text.length) {
+    const c = text.charCodeAt(pos)
+    if (c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09) pos++
+    else break
+  }
+  return pos
+}
+
+function scanJsonStringEnd(text, start) {
+  let i = start + 1
+  for (;;) {
+    const quote = text.indexOf('"', i)
+    if (quote < 0) return -1
+    let bs = quote - 1
+    while (bs > start && text.charCodeAt(bs) === 0x5c) bs--
+    if (((quote - 1 - bs) & 1) === 0) return quote + 1
+    i = quote + 1
+  }
+}
+
+function decodeJsonStringSlice(text, start, end) {
+  const esc = text.indexOf("\\", start + 1)
+  if (esc < 0 || esc >= end - 1) return text.slice(start + 1, end - 1)
+  try {
+    const parsed = JSON.parse(text.slice(start, end))
+    return typeof parsed === "string" ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function skipJsonValue(text, pos) {
+  if (pos >= text.length) return -1
+  const c = text.charCodeAt(pos)
+  if (c === 0x22) return scanJsonStringEnd(text, pos)
+  if (c === 0x7b || c === 0x5b) {
+    let depth = 1
+    for (let i = pos + 1; i < text.length; i++) {
+      const ch = text.charCodeAt(i)
+      if (ch === 0x22) {
+        const end = scanJsonStringEnd(text, i)
+        if (end < 0) return -1
+        i = end - 1
+      } else if (ch === 0x7b || ch === 0x5b) {
+        depth++
+      } else if (ch === 0x7d || ch === 0x5d) {
+        depth--
+        if (depth === 0) return i + 1
+      }
+    }
+    return -1
+  }
+  let i = pos
+  while (i < text.length) {
+    const ch = text.charCodeAt(i)
+    if (ch === 0x2c || ch === 0x7d || ch === 0x5d || ch === 0x20 || ch === 0x0a || ch === 0x0d || ch === 0x09) break
+    i++
+  }
+  return i > pos ? i : -1
+}
+
+function extractTopLevelJsonModel(text) {
+  if (typeof text !== "string" || !text) return undefined
+  let pos = skipJsonWs(text, 0)
+  if (text.charCodeAt(pos) !== 0x7b) return undefined
+  pos = skipJsonWs(text, pos + 1)
+  while (pos < text.length) {
+    if (text.charCodeAt(pos) === 0x7d) return undefined
+    if (text.charCodeAt(pos) !== 0x22) return undefined
+    const keyEnd = scanJsonStringEnd(text, pos)
+    if (keyEnd < 0) return undefined
+    const key = decodeJsonStringSlice(text, pos, keyEnd)
+    if (key === undefined) return undefined
+    pos = skipJsonWs(text, keyEnd)
+    if (text.charCodeAt(pos) !== 0x3a) return undefined
+    pos = skipJsonWs(text, pos + 1)
+    if (key === "model") {
+      if (text.charCodeAt(pos) !== 0x22) return undefined
+      const valEnd = scanJsonStringEnd(text, pos)
+      return valEnd >= 0 ? decodeJsonStringSlice(text, pos, valEnd) : undefined
+    }
+    pos = skipJsonValue(text, pos)
+    if (pos < 0) return undefined
+    pos = skipJsonWs(text, pos)
+    const sep = text.charCodeAt(pos)
+    if (sep === 0x2c) {
+      pos = skipJsonWs(text, pos + 1)
+      continue
+    }
+    return undefined
+  }
+  return undefined
+}
+
 async function requestModelId(input, init) {
   const boundary = extractMultipartBoundary(requestContentType(input, init))
   if (boundary) {
@@ -680,7 +789,9 @@ async function requestModelId(input, init) {
     else if (input instanceof Request && input.body) text = await input.clone().text()
   } catch { return undefined }
   if (typeof text !== "string" || !text) return undefined
-  // Large requests can contain nested model fields before the top-level routing field.
+  if (text.length > 2 * 1024 * 1024) {
+    return extractTopLevelJsonModel(text)
+  }
   try {
     const parsed = JSON.parse(text)
     return isObject(parsed) && typeof parsed.model === "string" ? parsed.model : undefined
@@ -1113,9 +1224,19 @@ async function authorizeUse(site, auth, protocol, opts) {
   return successResult(enriched.auth, enriched.keys, selected, { protocol, routes })
 }
 
+function normalizedKeyLabel(name) {
+  return String(name ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\b(?:sk|rk|pk|AIza|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9._-]{6,}/gi, "***")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+}
+
 function createdKey(keys, beforeIds, name, groupId) {
   const added = keys.filter((key) => !beforeIds.has(String(key.id)))
-  const matching = added.filter((key) => key.name === name &&
+  const truncated = normalizedKeyLabel(name)
+  const matching = added.filter((key) => (key.name === name || key.name === truncated) &&
     (groupId === undefined || (key.groupId !== undefined && sameId(key.groupId, groupId))))
   if (matching.length === 1) return matching[0]
   if (added.length === 1 && groupId !== undefined && added[0].groupId !== undefined && sameId(added[0].groupId, groupId)) {
@@ -1135,14 +1256,23 @@ async function authorizeAdd(site, auth, inputs, protocol, opts) {
   const group = groupsResult.groups.find((item) => sameId(item.id, groupId))
   if (!group) throw new ApiError("group_unavailable", "The selected Sub2API group is no longer available.", { reason: "group_unavailable" })
   const beforeIds = new Set(current.keys.map((key) => String(key.id)))
+  let latestAuth = groupsResult.auth
   let after, created
   try {
-    const result = await createApiKey(groupsResult.auth, { name: inputs.keyName, groupId: group.id }, opts)
+    const createOpts = {
+      ...opts,
+      async save(updated) {
+        latestAuth = updated
+        await opts.save?.(updated)
+      },
+    }
+    const result = await createApiKey(groupsResult.auth, { name: inputs.keyName, groupId: group.id }, createOpts)
+    latestAuth = result.auth
     after = await readKeyList(result.auth, opts)
     created = createdKey(after.keys, beforeIds, result.name, group.id)
   } catch (error) {
     if (!isAmbiguousMutation(error)) throw error
-    try { after = await readKeyList(current.auth, opts) } catch { after = null }
+    try { after = await readKeyList(latestAuth, opts) } catch { after = null }
     created = after ? createdKey(after.keys, beforeIds, String(inputs.keyName).trim(), group.id) : null
     if (!created) throw new ApiError("key_create_ambiguous", "The API key may have been created, but the result could not be confirmed; refresh the site before retrying.", { status: error?.status, reason: "key_create_ambiguous" })
   }
@@ -1175,13 +1305,22 @@ async function authorizeDelete(site, auth, inputs, protocol, opts) {
   if (!remaining.length) {
     throw new ApiError("last_key", "Deleting this key would leave no usable model key; add another key first.", { reason: "last_key" })
   }
+  let latestAuth = current.auth
   let after
   try {
-    const result = await deleteApiKey(current.auth, target.id, opts)
+    const deleteOpts = {
+      ...opts,
+      async save(updated) {
+        latestAuth = updated
+        await opts.save?.(updated)
+      },
+    }
+    const result = await deleteApiKey(current.auth, target.id, deleteOpts)
+    latestAuth = result.auth
     after = await readKeyList(result.auth, opts)
   } catch (error) {
     if (!isAmbiguousMutation(error) && !(error instanceof ApiError && error.status === 404)) throw error
-    try { after = await readKeyList(current.auth, opts) } catch { after = null }
+    try { after = await readKeyList(latestAuth, opts) } catch { after = null }
     if (!after || after.keys.some((key) => sameId(key.id, target.id))) {
       throw new ApiError("key_delete_ambiguous", "The API key may not have been deleted; refresh the site before retrying.", { status: error?.status, reason: "key_delete_ambiguous" })
     }
@@ -1632,68 +1771,112 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   }
 }
 
-/** Fetch chat-capable model IDs per target card so new native providers start with all models selected. */
-async function fetchNativeModels(site, keys, mode, { signal } = {}) {
-  const groups = groupKeys(keys)
-  const entries = [...groups.entries()]
-  if (!entries.length) return new Map()
+/** Discover chat picks and Images API models separately for the generated native cards. */
+async function fetchNativeModels(site, keys, mode, { signal, includeChat = true } = {}) {
+  const groups = [...groupKeys(keys)]
+  const openAISite = mode === "site" && openAIImageGroupStatus(keys) === true
+  const entries = groups.map(([groupKey, members]) => ({
+    groupKey, members, images: mode === "site" ? openAISite : openAIImageGroupStatus(members) === true,
+  })).filter(({ images }) => includeChat || images)
   const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(10_000) : undefined
   const effSignal = timeout && signal ? AbortSignal.any([signal, timeout]) : signal ?? timeout
-  const perGroup = new Map()
+  const modelsByTarget = new Map()
+  const imageModelsByTarget = new Map()
   let cursor = 0
+  /** Read each group's catalog once for both the chat picks and the image routes. */
   const worker = async () => {
     for (;;) {
       const idx = cursor++
       if (idx >= entries.length) return
-      const [groupKey, members] = entries[idx]
+      const { groupKey, members, images } = entries[idx]
       const chosen = members.find((k) => k?.key)
       if (!chosen) continue
       try {
         const items = await request(site, "/v1/models", {
           token: chosen.key, format: "openai", signal: effSignal, timeoutMs: 6_000,
         })
-        const ids = []
-        const seen = new Set()
-        for (const item of Array.isArray(items) ? items : []) {
-          if (!isChatModelItem(item)) continue
-          const id = item.id.trim()
-          if (seen.has(id)) continue
-          seen.add(id)
-          ids.push(id)
+        if (!Array.isArray(items)) continue
+        const chat = new Set()
+        const image = new Set()
+        for (const item of items) {
+          const id = typeof item?.id === "string" ? item.id.trim() : ""
+          if (!id) continue
+          if (images && isImageOnlyModel(item)) image.add(id)
+          else if (includeChat && isChatModelItem(item)) chat.add(id)
         }
-        if (ids.length) perGroup.set(groupKey, ids)
+        if (chat.size) modelsByTarget.set(groupKey, [...chat])
+        if (images) imageModelsByTarget.set(groupKey, [...image])
       } catch {
-        // Best-effort: if /v1/models is unavailable, Magpie can still fetch models later.
+        // An unreadable catalog leaves previously discovered image routes in place.
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker))
   if (mode === "site") {
-    const merged = []
-    const seen = new Set()
-    for (const ids of perGroup.values()) {
-      for (const id of ids) {
-        if (seen.has(id)) continue
-        seen.add(id)
-        merged.push(id)
-      }
+    const chat = [...new Set([...modelsByTarget.values()].flat())]
+    const images = [...new Set([...imageModelsByTarget.values()].flat())]
+    const completeImages = openAISite && imageModelsByTarget.size === groups.length
+    modelsByTarget.clear()
+    imageModelsByTarget.clear()
+    if (chat.length) modelsByTarget.set("site", chat)
+    // A site-wide setting applies to every Key, so only merge complete all-OpenAI catalogs.
+    if (completeImages) {
+      imageModelsByTarget.set("site", images)
     }
-    const out = new Map()
-    if (merged.length) out.set("site", merged)
-    return out
   }
-  return perGroup
+  return { modelsByTarget, imageModelsByTarget }
 }
 
-/** Start the native settings service after the plugin page passes a temporary capability. */
+/** Run background sync only in the plugin host started by the listening Magpie gateway. */
+function ownsNativeSync(configDir) {
+  try {
+    const gateway = JSON.parse(fs.readFileSync(path.join(configDir, "gateway.json"), "utf8"))
+    return gateway.pid === process.ppid && (!gateway.host || gateway.host === hostname())
+  } catch {
+    // CLI and page hosts may start before a gateway writes its record, or without one.
+    return false
+  }
+}
+
+/** Schedule one hourly job per config directory and wait for each pass before arming the next. */
+function scheduleNativeSync(configDir, refresh, log) {
+  clearTimeout(nativeSyncJobs.get(configDir)?.timer)
+  nativeSyncJobs.delete(configDir)
+  if (!refresh) return
+  const job = { timer: null }
+  nativeSyncJobs.set(configDir, job)
+
+  /** Check ownership on each pass, since a different Magpie process can take over the gateway. */
+  async function run() {
+    if (nativeSyncJobs.get(configDir) !== job) return
+    try {
+      if (ownsNativeSync(configDir)) await refresh(log)
+    } catch {
+      log("原生卡 Key 自动同步无法读取插件账号，下一轮将重试", "warn")
+    }
+    if (nativeSyncJobs.get(configDir) === job) {
+      job.timer = setTimeout(run, NATIVE_SYNC_EVERY).unref()
+    }
+  }
+
+  job.timer = setTimeout(run, NATIVE_SYNC_FIRST).unref()
+}
+
+/** Run native auto-sync independently of the settings page's temporary capability. */
 async function nativeSettings(input, options, slots) {
+  if (!input?.magpie || !input.directory) return
   const lease = options?.nativeSyncSession
-  if (!input?.magpie || !input.directory || !/^[a-f0-9]{64}$/.test(lease?.key ?? "") ||
-      !Number.isFinite(lease.expires) || lease.expires <= Date.now() || lease.expires > Date.now() + 20 * 60_000) return
-  const configured = Number(options?.nativeSyncPort)
-  const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT
-  const flights = new Map()
+  const now = Date.now()
+  const page = /^[a-f0-9]{64}$/.test(lease?.key ?? "") &&
+    Number.isFinite(lease.expires) && lease.expires > now && lease.expires <= now + 20 * 60_000
   const globalNativeDefaults = sanitizeNativeConfig(options?.nativeDefaults)
+  const automatic = globalNativeDefaults.autoSyncKeys === true ||
+    slots.some((slot) => !slot.disabled && slot.nativeDefaults?.autoSyncKeys === true)
+  if (!page && !automatic) {
+    scheduleNativeSync(input.directory)
+    return
+  }
+  const flights = new Map()
 
   /** Log completed changes without exposing their credentials. */
   async function log(message, level = "info") {
@@ -1725,6 +1908,10 @@ async function nativeSettings(input, options, slots) {
       return { type: "api", key: result.key, metadata: result.metadata }
     },
   })
+  scheduleNativeSync(input.directory, automatic ? accountSettings.refreshNativeCards : null, log)
+  if (!page) return
+  const configured = Number(options?.nativeSyncPort)
+  const port = Number.isInteger(configured) && configured >= 1024 && configured <= 65535 ? configured : NATIVE_SYNC_PORT
   await startNativeSettings({
     key: lease.key,
     expires: lease.expires,
@@ -1742,7 +1929,7 @@ async function nativeSettings(input, options, slots) {
   }, port, log)
 }
 
-/** Load the original provider and the settings service on hosts with a page session. */
+/** Load the original provider, its native auto-sync and the settings page service. */
 export default async function Sub2APIPlugin(input, options) {
   const slots = resolveProviderSlots(options)
   await nativeSettings(input, options, slots)

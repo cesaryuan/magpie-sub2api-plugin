@@ -688,8 +688,13 @@ function compareKeyItems(a, b) {
 function keysPage(data, expected) {
   if (!isObject(data) || !Array.isArray(data.items)) return null;
   const { total, page, page_size: pageSize, pages } = data;
-  if (!Number.isInteger(total) || total < 0 || !Number.isInteger(page) || page !== expected || page > pages) return null;
-  if (!Number.isInteger(pageSize) || pageSize < 1 || !Number.isInteger(pages) || pages < 1) return null;
+  if (!Number.isInteger(total) || total < 0 || !Number.isInteger(page) || page !== expected) return null;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || !Number.isInteger(pages) || pages < 0) return null;
+  if (pages === 0) {
+    if (total !== 0 || page !== 1 || data.items.length !== 0) return null;
+  } else if (page > pages) {
+    return null;
+  }
   if (data.items.length > pageSize) return null;
   return { items: data.items, total, page, pageSize, pages };
 }
@@ -940,8 +945,16 @@ const statusUnsupported = (error) => error instanceof ApiError && (error.status 
 async function readCheckinStatus(auth, opts) {
   let current;
   try { current = await ensureSession(auth, opts); } catch (error) { return { failure: checkinFailure(error, 'status') }; }
+  const trackedOpts = {
+    ...opts,
+    async save(updated) {
+      current = updated;
+      await opts.save?.(updated);
+    },
+  };
   try {
-    const result = await authenticatedRequest(current, CHECKIN_STATUS_PATH, opts);
+    const result = await authenticatedRequest(current, CHECKIN_STATUS_PATH, trackedOpts);
+    current = result.auth;
     const status = checkinStatus(result.data);
     return status
       ? { source: PRO_CHECKIN, status, auth: result.auth }
@@ -950,7 +963,8 @@ async function readCheckinStatus(auth, opts) {
     if (!statusUnsupported(error)) return { failure: checkinFailure(error, 'status') };
   }
   try {
-    const result = await authenticatedRequest(current, CHECKIN_PATH, opts);
+    const result = await authenticatedRequest(current, CHECKIN_PATH, trackedOpts);
+    current = result.auth;
     const status = siteCheckinStatus(result.data);
     return status
       ? { source: SITE_CHECKIN, status, auth: result.auth }
@@ -971,12 +985,22 @@ export async function checkinOnce(auth, opts = {}) {
   const signal = withBudget(opts.signal, CHECKIN_BUDGET), scoped = { ...opts, signal };
   const read = await readCheckinStatus(auth, scoped);
   if (read.failure) return read.failure;
-  const { source, status } = read, current = read.auth;
+  const { source, status } = read;
+  let current = read.auth;
   if (status.checked_in_today === true && status.doneFirst === true) return doneFromStatus(status);
   if (status.enabled !== true) return { outcome: 'ineligible', message: 'Daily check-in is disabled for this account.' };
   if (status.checked_in_today === true) return doneFromStatus(status);
   let response;
-  try { response = await authenticatedRequest(current, CHECKIN_PATH, { ...scoped, method: 'POST', body: undefined }); } catch (error) {
+  const postOpts = {
+    ...scoped,
+    method: 'POST',
+    body: undefined,
+    async save(updated) {
+      current = updated;
+      await scoped.save?.(updated);
+    },
+  };
+  try { response = await authenticatedRequest(current, CHECKIN_PATH, postOpts); } catch (error) {
     if (error instanceof ApiError && error.status === 409 && error.serverCode === 409 && error.reason === 'already_done') {
       return { outcome: 'done', message: 'Already checked in today.' };
     }
@@ -1012,6 +1036,7 @@ export function parsePaymentRechargeRate(data) {
   if (!isObject(data)) return { ok: false, reason: 'missing_multiplier' };
   const containers = [data, data.config, data.payment, data.settings].filter(isObject);
   const disabled = containers.some((c) => c.enabled === false || c.payment_enabled === false || c.recharge_enabled === false);
+  if (disabled) return { ok: false, reason: 'payment_disabled' };
   let currency = '';
   for (const c of containers) {
     for (const key of ['currency', 'default_currency', 'payment_currency', 'fiat_currency']) {
@@ -1041,7 +1066,7 @@ export function parsePaymentRechargeRate(data) {
       };
     }
   }
-  return { ok: false, reason: disabled ? 'payment_disabled' : 'missing_multiplier' };
+  return { ok: false, reason: 'missing_multiplier' };
 }
 
 export async function readSiteRechargeRate(siteOrAuth, opts = {}) {
@@ -1095,6 +1120,7 @@ export async function readSiteRechargeRate(siteOrAuth, opts = {}) {
     if (hitCheckout) return hitCheckout;
 
     const hitConfig = await tryEndpoint(async () => {
+      if (sawAuthExpired) return await request(site, PAYMENT_CONFIG_PATH, scoped);
       const res = await authenticatedRequest(current, PAYMENT_CONFIG_PATH, authenticatedOpts);
       current = res.auth;
       return res.data;

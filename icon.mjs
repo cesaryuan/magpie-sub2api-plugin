@@ -23,7 +23,21 @@ function isLoopbackHost(hostname) {
 function isPrivateOrLocalHost(hostname) {
   const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "")
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
-  if (host === "::1" || host === "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true
+  if (host.includes(":")) {
+    if (host === "::1" || host === "::" || host.startsWith("fe80:") || /^f[cd][0-9a-f]{0,2}:/.test(host)) return true
+    if (host.startsWith("::ffff:")) {
+      const mapped = host.slice(7)
+      const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped)
+      if (hexPair) {
+        const hi = Number.parseInt(hexPair[1], 16)
+        const lo = Number.parseInt(hexPair[2], 16)
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+        return isPrivateOrLocalHost(ipv4)
+      }
+      return isPrivateOrLocalHost(mapped)
+    }
+    return false
+  }
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (ipv4) {
     const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
@@ -222,13 +236,13 @@ export function parsePageIcons(html, baseUrl) {
   return [...svg, ...touch, ...rest]
 }
 
-function safeCandidateUrl(raw, siteUrl) {
+function safeCandidateUrl(raw, siteUrl, resolveBase = siteUrl) {
   if (typeof raw !== "string") return ""
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > MAX_ICON_STRING) return ""
   if (/^data:image\//i.test(trimmed)) return trimmed
   let parsed
-  try { parsed = new URL(trimmed, siteUrl) } catch { return "" }
+  try { parsed = new URL(trimmed, resolveBase) } catch { return "" }
   if (parsed.username || parsed.password) return ""
   parsed.hash = ""
   if (parsed.origin === siteUrl.origin) {
@@ -303,7 +317,7 @@ async function fetchSafe(url, siteUrl, { fetchImpl, accept, signal }) {
       const location = response.headers?.get?.("location")
       try { await response.body?.cancel?.() } catch {}
       if (!location || hop === MAX_REDIRECTS) return null
-      const next = safeCandidateUrl(location, siteUrl)
+      const next = safeCandidateUrl(location, siteUrl, current)
       if (!next || /^data:/i.test(next)) return null
       current = next
       continue

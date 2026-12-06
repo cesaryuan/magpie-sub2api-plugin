@@ -166,7 +166,7 @@
       scopeSite: "站点覆盖",
       globalNativeSub: "生成的供应商的全局默认配置；非默认项会标记「已修改」（点击可恢复默认），单个站点可覆盖任意项。",
       siteNativeSub: "优先于全局配置；「已修改」表示沿用全局的非默认项，「站点」表示与全局不同（点击可恢复继承全局）。",
-      nativeSaved: "供应商配置已保存（新建或点击「同步 Key」时生效）。",
+      nativeSaved: "供应商配置已保存。卡片设置会在新建或下次同步时应用。",
       nativeDraftUpdated: "已暂存站点供应商配置，保存该站点后生效。",
       nativeResetGlobal: "恢复默认",
       nativeResetSite: "恢复使用全局配置",
@@ -205,6 +205,9 @@
       edRefreshManual: "仅手动",
       edRefresh6h: "每 6 小时",
       edRefresh1d: "每天",
+      edAutoSyncKeys: "自动同步原生卡 Key",
+      edAutoSyncKeysTick: "每小时从站点同步",
+      edAutoSyncKeysHint: "Magpie 网关运行时检查新增、停用和删除的 Key。失去可用 Key 的卡片会保留设置。",
       edRouting: "路由",
       edRouteSmart: "额度优先",
       edRouteOrder: "按顺序",
@@ -467,7 +470,7 @@
       scopeSite: "Site override",
       globalNativeSub: "Global defaults for generated native providers; non-default fields show a Modified badge (click to reset). Sites can override any field.",
       siteNativeSub: "Overrides global defaults; Modified marks inherited non-default global fields, and Site marks fields differing from global (click to inherit).",
-      nativeSaved: "Provider config saved (applied on create or Sync keys).",
+      nativeSaved: "Provider config saved. Card settings apply when cards are created or synced.",
       nativeDraftUpdated: "Site provider config staged; save this site to persist.",
       nativeResetGlobal: "Restore defaults",
       nativeResetSite: "Use global defaults",
@@ -506,6 +509,9 @@
       edRefreshManual: "Manual",
       edRefresh6h: "Every 6h",
       edRefresh1d: "Daily",
+      edAutoSyncKeys: "Sync native provider keys",
+      edAutoSyncKeysTick: "Sync from the site hourly",
+      edAutoSyncKeysHint: "Checks for added, disabled, and removed keys while the Magpie gateway runs. Keeps the settings of cards that lose their usable keys.",
       edRouting: "Routing",
       edRouteSmart: "Quota first",
       edRouteOrder: "In order",
@@ -627,6 +633,15 @@
     const text = String(raw || "").trim();
     if (!text) return { ok: true, normalized: "" };
     if (text.length > 2048 || /[\u0000-\u0020\u007f\\?#]/.test(text)) return { ok: false, normalized: "" };
+    const schemeSep = text.indexOf("://");
+    if (schemeSep < 1) return { ok: false, normalized: "" };
+    const afterScheme = text.slice(schemeSep + 3);
+    const pathStart = afterScheme.indexOf("/");
+    const authority = pathStart >= 0 ? afterScheme.slice(0, pathStart) : afterScheme;
+    const rawPath = pathStart >= 0 ? afterScheme.slice(pathStart) : "";
+    if (authority.includes("@")) return { ok: false, normalized: "" };
+    if (rawPath.includes("//") || rawPath.includes("%")) return { ok: false, normalized: "" };
+    if (rawPath.split("/").some((seg) => seg === "." || seg === "..")) return { ok: false, normalized: "" };
     let parsed;
     try { parsed = new URL(text); } catch { return { ok: false, normalized: "" }; }
     if (parsed.username || parsed.password) return { ok: false, normalized: "" };
@@ -718,6 +733,7 @@
     modelSelection: "all",
     unlisted: true,
     refreshEvery: "",
+    autoSyncKeys: false,
     catalog: "",
     routing: "",
     sink: false,
@@ -758,7 +774,7 @@
   });
 
   const NATIVE_ADVANCED_KEYS = new Set(
-    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => k !== "nameTemplate" && k !== "modelSelection" && k !== "unlisted" && k !== "refreshEvery"),
+    Object.keys(NATIVE_FIELD_DEFAULTS).filter((k) => !["nameTemplate", "modelSelection", "unlisted", "refreshEvery", "autoSyncKeys"].includes(k)),
   );
 
   function renderNameTemplate(template, vars = {}) {
@@ -811,7 +827,7 @@
     if (!isObject(raw)) return {};
     const out = {};
     const bools = [
-      "unlisted", "sink", "limitRestOff", "passErrors", "streamOff", "nativeCompaction",
+      "unlisted", "autoSyncKeys", "sink", "limitRestOff", "passErrors", "streamOff", "nativeCompaction",
       "searches", "codexAsSent", "countFree", "noBalanceProbe", "magpieUserAgent",
       "unredacted", "insecureTLS", "http1",
     ];
@@ -1269,6 +1285,27 @@
     return sanitizeNativeConfig({ ...cleaned, resetTopUpRate: formerRate });
   }
 
+  /** Drop explicit fields whose value already matches the inherited baseline or built-in default. */
+  function pruneUnchangedNativeConfig(config, { scope = "global", globalConfig = null } = {}) {
+    const clean = sanitizeNativeConfig(config);
+    const cleanGlobal = scope === "site" ? sanitizeNativeConfig(globalConfig) : {};
+    const out = {};
+    for (const [field, val] of Object.entries(clean)) {
+      if (!Object.prototype.hasOwnProperty.call(NATIVE_FIELD_DEFAULTS, field)) {
+        out[field] = val;
+        continue;
+      }
+      const defVal = NATIVE_FIELD_DEFAULTS[field];
+      const baseline = scope === "site" && Object.prototype.hasOwnProperty.call(cleanGlobal, field)
+        ? cleanGlobal[field]
+        : defVal;
+      if (!nativeFieldValueEqual(field, val, baseline)) {
+        out[field] = val;
+      }
+    }
+    return out;
+  }
+
   function monogramOf(title, host) {
     const clean = String(title || host || "S2").trim();
     const first = [...clean][0] || "S";
@@ -1322,6 +1359,7 @@
     DEFAULT_NAME_TEMPLATE,
     renderNameTemplate,
     sanitizeNativeConfig,
+    pruneUnchangedNativeConfig,
     parseContextsText,
     countNativeOverrides,
     nativeFieldValueEqual,
@@ -1493,7 +1531,7 @@
 
   // ---- Service Communication ----
 
-  async function serviceRequest(route, payload, { retries = 4 } = {}) {
+  async function serviceRequest(route, payload, { retries = 4, retry403 = false } = {}) {
     if (!isOnServiceOrigin()) {
       throw new Error(t().accountsExpired);
     }
@@ -1510,6 +1548,10 @@
           signal: AbortSignal.timeout(55_000),
         });
         if (res.status === 502 && attempt < retries) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        if (res.status === 403 && retry403 && attempt < retries) {
           await new Promise((r) => setTimeout(r, 350));
           continue;
         }
@@ -1562,7 +1604,7 @@
         if (window.magpie?.isServiceOrigin) {
           serviceKey = session.key;
           try { history.replaceState(null, "", "#" + new URLSearchParams({ key: session.key }).toString()); } catch {}
-          await loadServiceAccounts({ retries: 10 });
+          await loadServiceAccounts({ retries: 10, retry403: true });
           render();
           return;
         }
@@ -1702,10 +1744,10 @@
     // Otherwise let native <a href target="_blank" rel="noopener noreferrer"> handle navigation.
   }
 
-  async function loadServiceAccounts({ retries = 4 } = {}) {
+  async function loadServiceAccounts({ retries = 4, retry403 = false } = {}) {
     if (!isOnServiceOrigin()) return;
     try {
-      const data = await serviceRequest("accounts", undefined, { retries });
+      const data = await serviceRequest("accounts", undefined, { retries, retry403 });
       accounts = Array.isArray(data?.accounts) ? data.accounts : [];
       absorbSiteMeta(data?.sites);
       absorbSiteMeta(accounts);
@@ -1739,7 +1781,7 @@
 
   // ---- Persistence Helpers ----
 
-  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false } = {}) {
+  async function persistSiteRows(targetRows, { successMessage = "", savedKey = "", silentError = false, onError = null } = {}) {
     const dict = t();
     const { name, site, id, icon, autoIcon, disabled, sites, ...retained } = options;
     if (isOnServiceOrigin() && serviceKey) {
@@ -1786,8 +1828,9 @@
     } catch (err) {
       if (!silentError) {
         const msg = String(err?.message || err || "");
-        if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
-        else setNotice("err", dict.saveFailed + msg);
+        const friendly = /once a second|429/i.test(msg) ? dict.errRateLimit : dict.saveFailed + msg;
+        if (typeof onError === "function") onError(friendly);
+        else setNotice("err", friendly);
       }
       return false;
     } finally {
@@ -2783,7 +2826,7 @@
     };
   }
 
-  async function persistGlobalNativeDefaults(nextDefaults) {
+  async function persistGlobalNativeDefaults(nextDefaults, { onError = null } = {}) {
     const dict = t();
     const cleaned = nativeDefaultsWithRateReset(options.nativeDefaults, nextDefaults);
     const { nativeDefaults: _old, ...rest } = options;
@@ -2803,8 +2846,9 @@
       return true;
     } catch (err) {
       const msg = String(err?.message || err || "");
-      if (/once a second|429/i.test(msg)) setNotice("err", dict.errRateLimit);
-      else setNotice("err", dict.saveFailed + msg);
+      const friendly = /once a second|429/i.test(msg) ? dict.errRateLimit : dict.saveFailed + msg;
+      if (typeof onError === "function") onError(friendly);
+      else setNotice("err", friendly);
       return false;
     } finally {
       savingKey = "";
@@ -2812,7 +2856,7 @@
     }
   }
 
-  async function persistSiteNativeDefaults(row, nextDefaults) {
+  async function persistSiteNativeDefaults(row, nextDefaults, { onError = null } = {}) {
     const dict = t();
     const previousDefaults = row.nativeDefaults;
     const cleaned = nativeDefaultsWithRateReset(row._saved?.nativeDefaults, nextDefaults);
@@ -2828,7 +2872,7 @@
         ...savedSiteRow(r),
         nativeDefaults: r._key === row._key ? cleaned : r._saved.nativeDefaults,
       }));
-    const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "" });
+    const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "", onError });
     if (!ok) {
       row.nativeDefaults = previousDefaults;
       render();
@@ -3005,6 +3049,7 @@
         ctl.append(h);
       }
       grid.append(lbl, ctl);
+      return { lbl, ctl };
     };
 
     const makeSegs = (items, current, onPick) => {
@@ -3157,6 +3202,15 @@
         valOf("refreshEvery") || "",
         (v) => setField("refreshEvery", v, true),
       ),
+    });
+
+    addRow(rootGrid, {
+      label: dict.edAutoSyncKeys,
+      fields: ["autoSyncKeys"],
+      control: makeTick(dict.edAutoSyncKeysTick, valOf("autoSyncKeys") === true, (checked) => {
+        setField("autoSyncKeys", checked, true);
+      }),
+      hint: dict.edAutoSyncKeysHint,
     });
 
     // ---- Advanced Disclosure (Magpie's exact 4 groups: Routing, Models, Limits & Cost, Connection) ----
@@ -3313,19 +3367,31 @@
       hint: dict.edPriceRateHint,
       top: true,
     });
+    let topUpNoteEl = null;
+    let rateReadHoursRow = null;
+    const isTopUpEnabled = () => Number(String(state.rawText.topUpRate ?? "").trim()) > 0;
     const topUpInput = makeInput({
       value: state.rawText.topUpRate,
       placeholder: dict.edTopUpRatePh,
       cls: "ed-num",
       inputMode: "decimal",
       onInput: (v) => {
-        const prevOn = Number(state.rawText.topUpRate) > 0;
+        const prevOn = isTopUpEnabled();
+        const hadNote = Boolean(topUpNoteEl && !topUpNoteEl.hidden);
         state.rawText.topUpRate = v;
         state.touched.add("topUpRate");
         state.topUpNote = null;
-        const nowOn = Number(v.trim()) > 0;
-        if (prevOn !== nowOn) renderNativeModal();
-        else syncBadges();
+        if (topUpNoteEl) {
+          topUpNoteEl.hidden = true;
+          topUpNoteEl.textContent = "";
+        }
+        const nowOn = isTopUpEnabled();
+        if (rateReadHoursRow) {
+          rateReadHoursRow.lbl.hidden = !nowOn;
+          rateReadHoursRow.ctl.hidden = !nowOn;
+        }
+        syncBadges();
+        if (prevOn !== nowOn || hadNote) reportSizeLater();
       },
     });
     const rowIdx = isSite ? rows.findIndex((r) => r._key === state.rowKey) : -1;
@@ -3381,10 +3447,10 @@
     }
     const topUpControls = [topUpControl];
     if (state.topUpNote?.text) {
-      const noteEl = document.createElement("p");
-      noteEl.className = "ed-inline-note " + (state.topUpNote.kind === "ok" ? "is-ok" : "is-warn");
-      noteEl.textContent = state.topUpNote.text;
-      topUpControls.push(noteEl);
+      topUpNoteEl = document.createElement("p");
+      topUpNoteEl.className = "ed-inline-note " + (state.topUpNote.kind === "ok" ? "is-ok" : "is-warn");
+      topUpNoteEl.textContent = state.topUpNote.text;
+      topUpControls.push(topUpNoteEl);
     }
     addRow(advGrid, {
       label: dict.edTopUpRate,
@@ -3393,21 +3459,22 @@
       hint: dict.edTopUpRateHint,
       top: true,
     });
-    if (Number(String(state.rawText.topUpRate || "").trim()) > 0) {
-      addRow(advGrid, {
-        label: dict.edRateReadHours,
-        fields: ["rateReadHours"],
-        control: makeInput({
-          value: state.rawText.rateReadHours,
-          placeholder: dict.edRateReadHoursPh,
-          type: "number",
-          cls: "ed-num",
-          inputMode: "numeric",
-          onInput: (v) => { state.rawText.rateReadHours = v; state.touched.add("rateReadHours"); syncBadges(); },
-        }),
-        top: true,
-      });
-    }
+    const showRateReadHours = isTopUpEnabled();
+    rateReadHoursRow = addRow(advGrid, {
+      label: dict.edRateReadHours,
+      fields: ["rateReadHours"],
+      control: makeInput({
+        value: state.rawText.rateReadHours,
+        placeholder: dict.edRateReadHoursPh,
+        type: "number",
+        cls: "ed-num",
+        inputMode: "numeric",
+        onInput: (v) => { state.rawText.rateReadHours = v; state.touched.add("rateReadHours"); syncBadges(); },
+      }),
+      top: true,
+    });
+    rateReadHoursRow.lbl.hidden = !showRateReadHours;
+    rateReadHoursRow.ctl.hidden = !showRateReadHours;
     addRow(advGrid, {
       label: dict.edCountFree,
       fields: ["countFree"],
@@ -3649,11 +3716,13 @@
         }
       }
 
+      const topUpActive = isTopUpEnabled();
       let advSiteCount = 0;
       let advModifiedCount = 0;
       let totalSiteCount = 0;
       let totalModifiedCount = 0;
       for (const field of Object.keys(NATIVE_FIELD_DEFAULTS)) {
+        if (field === "rateReadHours" && !topUpActive) continue;
         const status = nativeFieldBadgeStatus(field, currentFieldValue(field), {
           scope: state.scope,
           globalConfig: options.nativeDefaults,
@@ -3674,7 +3743,8 @@
       if (advModifiedCount > 0) {
         advSummary.append(makeStaticBadge("modified", `${dict.modifiedBadge} ${advModifiedCount}`));
       }
-      el.nativeDialogReset.disabled = state.touched.size === 0 && (isSite ? totalSiteCount === 0 : totalModifiedCount === 0);
+      const visibleTouched = [...state.touched].some((f) => f !== "rateReadHours" || topUpActive);
+      el.nativeDialogReset.disabled = !visibleTouched && (isSite ? totalSiteCount === 0 : totalModifiedCount === 0);
     }
 
     syncBadges();
@@ -3699,7 +3769,9 @@
       ["firstToken", dict.edFirstToken, 0, 600],
       ["rateReadHours", dict.edRateReadHours, 1, 168],
     ];
+    const hasTopUpRate = Number(String(state.rawText.topUpRate ?? "").trim()) > 0;
     for (const [field, label, min, max] of intSpecs) {
+      if (field === "rateReadHours" && !hasTopUpRate) continue;
       if (!state.touched.has(field)) continue;
       const raw = String(state.rawText[field] ?? "").trim();
       if (!raw) { result[field] = null; continue; }
@@ -3792,23 +3864,28 @@
     }
 
     for (const field of state.touched) {
+      if (field === "rateReadHours" && !hasTopUpRate) continue;
       if (field in result) continue;
       if (Object.prototype.hasOwnProperty.call(state.draft, field)) {
         result[field] = state.draft[field];
       }
     }
 
-    const cleaned = sanitizeNativeConfig(result);
+    const cleaned = pruneUnchangedNativeConfig(result, {
+      scope: state.scope,
+      globalConfig: options.nativeDefaults,
+    });
     nativeModalError("");
     el.nativeDialogSave.disabled = true;
     try {
+      const onError = (msg) => nativeModalError(msg);
       if (state.scope === "global") {
-        const ok = await persistGlobalNativeDefaults(cleaned);
+        const ok = await persistGlobalNativeDefaults(cleaned, { onError });
         if (ok) closeNativeModal();
       } else {
         const row = rows.find((r) => r._key === state.rowKey);
         if (!row) { closeNativeModal(); return; }
-        const ok = await persistSiteNativeDefaults(row, cleaned);
+        const ok = await persistSiteNativeDefaults(row, cleaned, { onError });
         if (ok) closeNativeModal();
       }
     } finally {
@@ -4513,7 +4590,10 @@
   el.dialog.addEventListener("cancel", (e) => {
     if (applyingPlan) e.preventDefault();
   });
-  el.dialog.addEventListener("close", reportSizeLater);
+  el.dialog.addEventListener("close", () => {
+    if (!applyingPlan) pendingPlan = null;
+    reportSizeLater();
+  });
 
   // ---- Boot ----
 

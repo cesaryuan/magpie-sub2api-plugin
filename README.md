@@ -10,7 +10,7 @@
 - 支持 HTTPS，HTTP 仅允许本机回环地址；反向代理的路径前缀也可保留。
 - 支持两种登录方式：
   1. **Sub2API 站点账号**：使用邮箱和密码直接登录；
-  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点——在浏览器完成登录后复制 `auth_token`（或含 `auth_token` / `refresh_token` 的 JSON）粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
+  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点——在浏览器完成登录后，按说明复制含 `auth_token` 与 `refresh_token` 的 JSON 粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
 - 登录后，插件随 Magpie 的模型目录刷新同步站点新增、停用或删除的 Key，不用重新添加账号。
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
@@ -102,16 +102,11 @@ magpie plugin add github:gufeng0/sub2api-magpie-plugin
 如果站点开启了 Cloudflare Turnstile 或登录协议校验，选择登录方式 **Sub2API 浏览器令牌（Turnstile / 验证码站点）**：
 
 1. 在浏览器打开该 Sub2API 站点并正常登录。
-2. 按 `F12` 打开开发者工具 → **Console（控制台）**，运行下面任一条命令复制结果：
-   - 仅复制当前令牌（最简，已拉取的各分组 API Key 会持久化保存）：
-     ```js
-     localStorage.getItem('auth_token')
-     ```
-   - 同时复制刷新令牌（支持后台自动续期与同步新增 Key）：
-     ```js
-     JSON.stringify({ auth_token: localStorage.getItem('auth_token'), refresh_token: localStorage.getItem('refresh_token') })
-     ```
-3. 回到 Magpie 粘贴到「浏览器登录令牌」输入框（带引号、`Bearer ` 前缀或完整登录响应 JSON 均可自动识别）。
+2. 按 `F12` 打开开发者工具 → **Console（控制台）**，运行下面命令复制包含访问令牌与刷新令牌的 JSON（支持自动续期与同步新增 Key）：
+   ```js
+   JSON.stringify({ auth_token: localStorage.getItem('auth_token'), refresh_token: localStorage.getItem('refresh_token') })
+   ```
+3. 回到 Magpie 粘贴到「浏览器登录令牌」输入框（支持上述 JSON 或包含 `auth_token` 与 `refresh_token` 的完整登录响应 JSON）。
 
 登录后在 Magpie 供应商列表选择 **Sub2API**。模型来自账户中所有可用 Key 的站点分组，在代理中使用 `sub2api/<站点返回的模型 ID>`。同 ID 跨分组时使用带 `g<分组>[:k<Key编号>]/` 前缀的模型 ID（同时兼容旧的 `@sub2api:` 后缀），并为显示名称追加分组标签；单分组模型名称不变。再次登录可添加另一个站点或账户；每个账户独立使用自己的密钥和模型目录。
 
@@ -158,6 +153,8 @@ magpie plugin add github:gufeng0/sub2api-magpie-plugin
 切换模式会移除同一个站点账号的旧卡片及其设置，保留历史用量。旧插件卡片有多个账号时，只移除当前账号。原生模式仍保存站点登录会话，供重新同步 Key 或切回插件模式使用。预览后若账号或供应商配置被其他操作修改，需重新预览。
 
 在同一原生模式再次同步时，保留卡片设置及仍有效 Key 的排序和权重。失去所有可用 Key 的分组默认保留卡片并清空 Key，也可勾选删除。原生卡片直接访问中转站，余额查询默认使用 Sub2API 的 Key 用量接口。
+
+在「Sub2API 站点 → 供应商配置」中开启「自动同步原生卡 Key」后，Magpie 网关运行时每小时同步一次。此选项默认关闭，可在全局配置中开启，也可按站点覆盖。自动同步会更新现有分组并创建有可用 Key 的新分组卡。分组失去可用 Key 时会清空 Key，保留卡片和设置。
 
 ## 凭据与模型
 

@@ -188,8 +188,8 @@ function isNativeProvider(provider) {
 }
 
 /** Resolve a file symlink so the atomic replacement leaves a portable config link intact. */
-function providerFile(configDir) {
-  const file = path.join(configDir, "providers.json")
+function configFile(configDir, name) {
+  const file = path.join(configDir, name)
   try {
     return fs.realpathSync(file)
   } catch (error) {
@@ -199,45 +199,68 @@ function providerFile(configDir) {
   }
 }
 
-/** Read a missing file as a new catalog. A damaged file must never be overwritten. */
-function providerSnapshot(file) {
-  let bytes
+/** Read the bytes used to reject a stale write, with null for a new file. */
+function readConfigBytes(file) {
   try {
-    bytes = fs.readFileSync(file)
+    return fs.readFileSync(file)
   } catch (error) {
-    if (error.code === "ENOENT") return { bytes: null, data: { providers: [] } }
+    if (error.code === "ENOENT") return null
     throw error
   }
+}
 
+/** Read the config object and retain its original bytes for verification and rollback. */
+function configSnapshot(file, name) {
+  const bytes = readConfigBytes(file)
+  if (bytes === null) return { bytes, data: {} }
+  const source = bytes.toString("utf8").replace(/^\uFEFF/, "")
+  if (name === "settings.json" && !source.trim()) return { bytes, data: {} }
   let data
   try {
-    data = JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/, ""))
+    data = JSON.parse(source)
   } catch {
-    throw new Error("providers.json 无法解析，请在 Magpie 中检查供应商配置")
+    throw new Error(`${name} 无法解析，请在 Magpie 中检查配置`)
   }
-  if (!data || typeof data !== "object" || Array.isArray(data) ||
-      (data.providers != null && !Array.isArray(data.providers))) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(`${name} 的配置格式无效`)
+  }
+  return { bytes, data }
+}
+
+/** Read a missing providers file as a new catalog. */
+function providerSnapshot(file) {
+  const { bytes, data } = configSnapshot(file, "providers.json")
+  if (data.providers != null && !Array.isArray(data.providers)) {
     throw new Error("providers.json 的供应商配置格式无效")
   }
   data.providers ??= []
   return { bytes, data }
 }
 
-/** Reject a plan if Magpie has since persisted another catalog generation. */
-function verifySnapshot(file, snapshot) {
-  const current = providerSnapshot(file).bytes
+/** Reject a plan if Magpie has since persisted another generation of the file. */
+function verifySnapshot(file, snapshot, label = "供应商配置") {
+  const current = readConfigBytes(file)
   if (snapshot === null ? current !== null : !current?.equals(snapshot)) {
-    throw new Error("供应商配置已在其他窗口修改，请重新预览")
+    throw new Error(`${label}已在其他窗口修改，请重新预览`)
   }
 }
 
 /** Save all confirmed changes in a single replacement. */
-function commitProviders(file, snapshot, bytes) {
+function commitConfig(file, snapshot, bytes, label) {
   const tmp = `${file}.sub2api-${randomBytes(8).toString("hex")}.tmp`
   try {
     fs.writeFileSync(tmp, bytes, { flag: "wx", mode: 0o600, flush: true })
-    verifySnapshot(file, snapshot)
-    fs.renameSync(tmp, file)
+    for (let attempt = 0; ; attempt++) {
+      verifySnapshot(file, snapshot, label)
+      try {
+        fs.renameSync(tmp, file)
+        break
+      } catch (error) {
+        // On Windows Magpie can briefly open settings.json without sharing delete access.
+        if (process.platform !== "win32" || attempt >= 4 || !["EPERM", "EBUSY"].includes(error.code)) throw error
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** attempt)
+      }
+    }
   } finally {
     fs.rmSync(tmp, { force: true })
   }
@@ -307,6 +330,20 @@ export function groupKeys(keys) {
     groups.get(group).push(key)
   }
   return groups
+}
+
+/** Check whether an OpenAI group has an OpenAI-compatible base for image requests. */
+export function openAIImageGroupStatus(keys) {
+  let known = keys.length > 0
+  for (const key of keys) {
+    const name = String(key.platform ?? "").trim().toLowerCase()
+    if (key.groupId == null || (name && name !== "openai")) return false
+    // Magpie hides the OpenAI base while drawing with a Key pinned to Gemini or Anthropic.
+    if (!keyProtocols(key).some((protocol) => protocol === "chat" || protocol === "responses")) return false
+    // Missing platform metadata can be transient, so preserve previously discovered routes.
+    if (!name) known = false
+  }
+  return known ? true : undefined
 }
 
 /** Pick the primary Key ID for a group (lowest numeric ID first for stability across quota changes). */
@@ -537,13 +574,64 @@ function nativeRecords(data, site, identity, {
   return { baseId, legacySiteId, legacyGroupPrefix, records }
 }
 
+/** Plan the settings.json model kinds and retain only markers this plugin created. */
+function planImageSettings(configDir, targets, changes, nativeCards) {
+  if (!targets.length) return null
+  const file = configFile(configDir, "settings.json")
+  const { bytes, data } = configSnapshot(file, "settings.json")
+  const kinds = { ...data.modelKinds }
+  const managed = {}
+  let changed = false
+
+  for (const { provider, previousId, previous, models } of targets) {
+    const { id } = provider
+    const prior = new Set(previous)
+    const wanted = new Set(models ?? previous)
+    const owned = []
+    let updated = false
+    for (const model of prior) {
+      const formerRef = `${previousId}/${model}`
+      if (previousId !== id && kinds[formerRef] === "image") {
+        delete kinds[formerRef]
+        updated = true
+      }
+      const ref = `${id}/${model}`
+      if (!wanted.has(model) && kinds[ref] === "image") {
+        delete kinds[ref]
+        updated = true
+      }
+    }
+    for (const model of wanted) {
+      const ref = `${id}/${model}`
+      if (kinds[ref] == null) {
+        kinds[ref] = "image"
+        owned.push(model)
+        updated = true
+      } else if (kinds[ref] === "image" && prior.has(model)) {
+        owned.push(model)
+      }
+    }
+    if (owned.length) managed[id] = owned
+    if (updated) {
+      changed = true
+      if (![...changes.created, ...changes.updated, ...changes.deleted].some((entry) => entry.id === id)) {
+        changes.updated.push(card(provider))
+      }
+    }
+  }
+  if (Object.keys(managed).length) nativeCards.imageModels = managed
+  if (!changed) return null
+  data.modelKinds = kinds
+  return { file, bytes, next: Buffer.from(JSON.stringify(data, null, 2) + "\n") }
+}
+
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
   configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
-  nativeConfig = null, modelsByTarget = null, allowUntracked = true,
+  nativeConfig = null, modelsByTarget = null, imageModelsByTarget = null, allowUntracked = true,
 }) {
-  const file = providerFile(configDir)
+  const file = configFile(configDir, "providers.json")
   const { bytes, data } = providerSnapshot(file)
   const before = JSON.stringify(data)
   const resolvedConfig = nativeConfig?.effective && nativeConfig?.explicitKeys
@@ -557,6 +645,17 @@ export function planNativeProviders({
   const removedProviders = new Set()
   const history = []
   const references = new Set()
+  const imageTargets = []
+
+  /** Match previously added markers to the provider's current or former ID. */
+  function planImages(provider, record, models) {
+    const managed = knownCards?.imageModels
+    const previousId = managed?.[provider.id] ? provider.id : record?.matchedId
+    const previous = managed?.[previousId] ?? []
+    if (models?.length || previous.length) {
+      imageTargets.push({ provider, previousId, previous, models })
+    }
+  }
 
   // Pass 1: retire deleted non-native plugin records first so a new native site card
   // can cleanly reuse the site's provider ID without colliding with the retiring plugin record.
@@ -636,6 +735,7 @@ export function planNativeProviders({
     let provider = record?.provider || null
     const isNew = !provider
     const baseAPI = keyProtocols(target.keys[0])[0]
+    const imageModels = openAIImageGroupStatus(target.keys) === false ? [] : imageModelsByTarget?.get(target.targetKey)
 
     if (isNew) {
       const id = pickAvailableId(target.preferredId, data.providers, removedProviders)
@@ -650,15 +750,6 @@ export function planNativeProviders({
       if (picture) provider.icon = `file:${picture.name}`
       for (const key of target.keys) {
         for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
-      }
-      if (!provider.icon && picture) {
-        provider.icon = `file:${picture.name}`
-        addedNative = true
-      }
-      if (resolvedConfig.explicitKeys.has("nameTemplate")) {
-        const title = target.name.slice(0, 120)
-        const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
-        provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
       }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
@@ -724,12 +815,14 @@ export function planNativeProviders({
     }
     if (target.mode === "site") nextKnownSite = provider.id
     else nextKnownGroups[target.targetKey] = provider.id
+    planImages(provider, record, imageModels)
   }
 
   for (const record of records) {
     if (matchedRecords.has(record)) continue
     const { provider, mode: previousMode } = record
     const keepCard = previousMode === mode ? !prune : !exclusive
+    planImages(provider, record, keepCard ? undefined : [])
     if (keepCard) {
       const managedRate = knownCards?.topUpRates?.[provider.id] ?? knownCards?.topUpRates?.[record.matchedId]
       if (managedRate > 0) nextTopUpRates[provider.id] = managedRate
@@ -773,24 +866,25 @@ export function planNativeProviders({
   if (nextKnownSite) nativeCards.site = nextKnownSite
   if (Object.keys(nextKnownGroups).length) nativeCards.groups = nextKnownGroups
   if (Object.keys(nextTopUpRates).length) nativeCards.topUpRates = nextTopUpRates
+  const imageSettings = planImageSettings(configDir, imageTargets, changes, nativeCards)
 
   return {
     file, bytes, data, history, references, picture: addedNative ? picture : null, changes,
-    nativeCards,
+    nativeCards, imageSettings,
     configChanged: history.length > 0 || JSON.stringify(data) !== before,
   }
 }
 
 /** Look up which previously generated modes still have cards for this account. */
 export function existingNativeModes(configDir, site, identity, opts = {}) {
-  const { data } = providerSnapshot(providerFile(configDir))
+  const { data } = providerSnapshot(configFile(configDir, "providers.json"))
   const { records } = nativeRecords(data, site, identity, opts)
   return [...new Set(records.map((record) => record.mode))]
 }
 
 /** Return the current Magpie provider IDs of active (non-disabled) native cards for this account. */
 export function existingNativeProviderIds(configDir, site, identity, opts = {}) {
-  const { data } = providerSnapshot(providerFile(configDir))
+  const { data } = providerSnapshot(configFile(configDir, "providers.json"))
   const { records } = nativeRecords(data, site, identity, opts)
   return records
     .filter(({ provider }) => provider && !provider.off && !provider.hidden && (provider.key || provider.keys?.length))
@@ -798,15 +892,23 @@ export function existingNativeProviderIds(configDir, site, identity, opts = {}) 
 }
 
 /** Ensure the preview is still current before any credentials are changed. */
-export function verifyNativePlan(configDir, { file, bytes }) {
-  if (providerFile(configDir) !== file) throw new Error("供应商配置路径已变更，请重新预览")
+export function verifyNativePlan(configDir, { file, bytes, imageSettings }) {
+  if (configFile(configDir, "providers.json") !== file) throw new Error("供应商配置路径已变更，请重新预览")
   verifySnapshot(file, bytes)
+  if (imageSettings) {
+    if (configFile(configDir, "settings.json") !== imageSettings.file) {
+      throw new Error("模型类型设置路径已变更，请重新预览")
+    }
+    verifySnapshot(imageSettings.file, imageSettings.bytes, "模型类型设置")
+  }
 }
 
-/** Apply only the exact preview, failing if another window changed the provider catalog. */
-export function applyNativeProviders(configDir, { file, bytes, data, history, picture, configChanged }) {
-  verifyNativePlan(configDir, { file, bytes })
-  if (!configChanged) return
+/** Apply the provider and image settings together, restoring the provider if the settings write fails. */
+export function applyNativeProviders(configDir, plan) {
+  let { data } = plan
+  const { file, bytes, history, picture, configChanged, imageSettings } = plan
+  verifyNativePlan(configDir, plan)
+  if (!configChanged && !imageSettings) return
   if (picture) {
     verifySnapshot(file, bytes)
     storeInlineIcon(configDir, picture)
@@ -815,19 +917,47 @@ export function applyNativeProviders(configDir, { file, bytes, data, history, pi
     const at = new Date().toISOString()
     data = { ...data, deleted: [...(data.deleted ?? []), ...history.map((provider) => ({ ...provider, at }))] }
   }
-  const written = Buffer.from(JSON.stringify(data, null, 2) + "\n")
-  if (written.equals(bytes ?? Buffer.alloc(0))) return
-  commitProviders(file, bytes, written)
+  const written = {}
+  if (configChanged) {
+    const next = Buffer.from(JSON.stringify(data, null, 2) + "\n")
+    if (!bytes?.equals(next)) {
+      commitConfig(file, bytes, next)
+      written.providers = next
+    }
+  }
+  if (imageSettings) {
+    try {
+      commitConfig(imageSettings.file, imageSettings.bytes, imageSettings.next, "模型类型设置")
+    } catch (error) {
+      try {
+        restoreConfig(plan, written.providers)
+      } catch {
+        throw new Error("保存生图模型设置失败，且无法恢复供应商配置", { cause: error })
+      }
+      throw error
+    }
+    written.imageSettings = imageSettings.next
+  }
   return written
 }
 
-/** Undo the catalog write if removing the old account fails after the replacement was saved. */
-export function restoreNativeProviders({ file, bytes }, written) {
+/** Restore one file only if it still holds the bytes written by this operation. */
+function restoreConfig({ file, bytes }, written, label) {
   if (!written) return
   if (bytes === null) {
-    verifySnapshot(file, written)
+    verifySnapshot(file, written, label)
     fs.unlinkSync(file)
   } else {
-    commitProviders(file, written, bytes)
+    commitConfig(file, written, bytes, label)
+  }
+}
+
+/** Undo both configuration writes if a later account update fails. */
+export function restoreNativeProviders(plan, written) {
+  if (!written) return
+  try {
+    restoreConfig(plan.imageSettings ?? {}, written.imageSettings, "模型类型设置")
+  } finally {
+    restoreConfig(plan, written.providers)
   }
 }

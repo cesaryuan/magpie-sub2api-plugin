@@ -520,3 +520,417 @@ test('native-settings service serves unified settings HTML, bridge shim, app.js,
     assert.ok(body.includes(expectedSnippet), `${route} should include ${expectedSnippet}`);
   }
 });
+
+test('validateSiteUrl matches normalizeSite rejection rules and pruneUnchangedNativeConfig strips defaults and global matches', () => {
+  const helpers = loadUiHelpers();
+  for (const bad of [
+    'https://@example.com',
+    'https://user@example.com',
+    'https://example.com/a//b',
+    'https://example.com/a%2fb',
+    'https://example.com/a/../b',
+    'https://example.com/.',
+  ]) {
+    assert.deepEqual({ ...helpers.validateSiteUrl(bad) }, { ok: false, normalized: '' }, bad);
+  }
+  assert.deepEqual({ ...helpers.validateSiteUrl('https://example.com/prefix/') }, {
+    ok: true,
+    normalized: 'https://example.com/prefix',
+  });
+
+  const globalPruned = helpers.pruneUnchangedNativeConfig(
+    {
+      nameTemplate: helpers.DEFAULT_NAME_TEMPLATE,
+      modelSelection: 'all',
+      priceRate: null,
+      countFree: false,
+      resetTopUpRate: 2.5,
+      extraBody: { stream: true },
+    },
+    { scope: 'global' },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(globalPruned)), {
+    extraBody: { stream: true },
+    resetTopUpRate: 2.5,
+  });
+
+  const sitePruned = helpers.pruneUnchangedNativeConfig(
+    {
+      modelSelection: 'bestInFamily',
+      priceRate: 0.8,
+      unlisted: true,
+      topUpRate: 0.25,
+    },
+    {
+      scope: 'site',
+      globalConfig: { modelSelection: 'bestInFamily', priceRate: 0.8 },
+    },
+  );
+  assert.deepEqual(JSON.parse(JSON.stringify(sitePruned)), { topUpRate: 0.25 });
+});
+
+test('ui/style.css hides hidden editor labels and controls despite flex/grid layout rules', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'ui', 'style.css'), 'utf8');
+  assert.match(css, /\.ed-label\[hidden\],\s*\.ed-ctl\[hidden\]\s*\{\s*display:\s*none;/);
+});
+
+function bootUiDom({
+  isServiceOrigin = false,
+  initialOptions = {},
+  initialHash = '',
+  fetchImpl = async () => { throw new Error('unexpected fetch'); },
+  onOptionsSet = null,
+} = {}) {
+  class FakeElement {
+    constructor(tag = 'div', id = '') {
+      this.tagName = tag.toUpperCase();
+      this.id = id;
+      this.className = '';
+      this.textContent = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.hidden = false;
+      this.open = false;
+      this.type = '';
+      this.placeholder = '';
+      this.inputMode = '';
+      this.title = '';
+      this.dataset = {};
+      this.style = {};
+      this.attributes = {};
+      this.children = [];
+      this._listeners = {};
+      this.classList = {
+        toggle: (cls, force) => {
+          const parts = new Set(this.className.split(/\s+/).filter(Boolean));
+          const add = force === undefined ? !parts.has(cls) : Boolean(force);
+          if (add) parts.add(cls);
+          else parts.delete(cls);
+          this.className = [...parts].join(' ');
+          return add;
+        },
+        add: (...cls) => { for (const c of cls) this.classList.toggle(c, true); },
+        remove: (...cls) => { for (const c of cls) this.classList.toggle(c, false); },
+        contains: (cls) => this.className.split(/\s+/).includes(cls),
+      };
+    }
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        this.dataset[camel] = String(v);
+      }
+    }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n == null) continue;
+        this.children.push(n);
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      this.append(...nodes);
+    }
+    addEventListener(ev, fn) { (this._listeners[ev] ||= []).push(fn); }
+    removeEventListener(ev, fn) {
+      this._listeners[ev] = (this._listeners[ev] || []).filter((f) => f !== fn);
+    }
+    dispatchEvent(ev) {
+      const event = typeof ev === 'string'
+        ? { type: ev, preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this }
+        : { preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...ev };
+      for (const fn of this._listeners[event.type] || []) fn(event);
+    }
+    click() { this.dispatchEvent('click'); }
+    showModal() { this.open = true; }
+    close() {
+      this.open = false;
+      this.dispatchEvent('close');
+    }
+    focus() {}
+    scrollIntoView() {}
+    closest() { return null; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+  }
+
+  const byId = {};
+  for (const id of [
+    'page-title', 'page-subtitle', 'btn-refresh-balance', 'btn-global-native', 'btn-add', 'btn-add-bottom',
+    'notice', 'sites-list', 'unmatched-section', 'unmatched-title', 'unmatched-hint', 'btn-other-signin',
+    'unmatched-list', 'count-info', 'btn-connect-service', 'btn-json', 'json-box', 'json-preview',
+    'confirmation', 'confirm-title', 'confirm-summary', 'changes', 'affected', 'affected-title',
+    'affected-hint', 'affected-list', 'confirm-cancel', 'confirm-apply',
+    'native-config-dialog', 'native-dialog-title', 'native-dialog-scope', 'native-dialog-subtitle',
+    'native-dialog-close', 'native-dialog-error', 'native-dialog-body', 'native-dialog-reset',
+    'native-dialog-cancel', 'native-dialog-save',
+  ]) {
+    byId[id] = new FakeElement(id.includes('dialog') || id === 'confirmation' ? 'dialog' : 'div', id);
+  }
+
+  let currentOptions = structuredClone(initialOptions);
+  const locationObj = {
+    href: (isServiceOrigin ? 'http://127.0.0.1:4321/' : 'http://127.0.0.1:1/') + (initialHash || ''),
+    hash: initialHash || '',
+    protocol: 'http:',
+    hostname: '127.0.0.1',
+    replace(next) { locationObj.href = next; },
+  };
+  const historyObj = {
+    replaceState(_state, _title, nextUrl) {
+      const idx = String(nextUrl).indexOf('#');
+      if (idx >= 0) locationObj.hash = String(nextUrl).slice(idx);
+    },
+  };
+  const documentObj = {
+    body: new FakeElement('body'),
+    getElementById: (id) => byId[id] || null,
+    createElement: (tag) => new FakeElement(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text ?? '') }),
+  };
+  const windowObj = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    location: locationObj,
+    magpie: {
+      ready: Promise.resolve({ lang: 'zh' }),
+      visible: true,
+      isServiceOrigin,
+      service: isServiceOrigin ? 'http://127.0.0.1:4321/' : 'http://127.0.0.1:4321/',
+      options: {
+        get: async () => structuredClone(currentOptions),
+        set: async (next) => {
+          const saved = onOptionsSet ? await onOptionsSet(next) : structuredClone(next);
+          currentOptions = structuredClone(saved);
+          return structuredClone(currentOptions);
+        },
+      },
+      read: async () => [],
+      reportSize() {},
+      onTheme() {},
+      onOptions() {},
+      onAction() {},
+    },
+  };
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Set,
+    Map,
+    JSON,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    Math,
+    RegExp,
+    Date,
+    Error,
+    TypeError,
+    Promise,
+    Uint8Array,
+    console,
+    crypto,
+    AbortSignal,
+    Request,
+    Response,
+    Headers,
+    fetch: fetchImpl,
+    setTimeout: (fn, _ms) => globalThis.setTimeout(fn, 0),
+    clearTimeout: globalThis.clearTimeout,
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    document: documentObj,
+    window: windowObj,
+    location: locationObj,
+    history: historyObj,
+  };
+  sandbox.globalThis = sandbox;
+  windowObj.window = windowObj;
+
+  const code = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
+  vm.runInNewContext(code, sandbox, { filename: 'ui/app.js' });
+
+  async function flushAsync() {
+    for (let i = 0; i < 12; i++) {
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+    }
+  }
+
+  function findAll(root, predicate, out = []) {
+    if (!root || typeof root !== 'object') return out;
+    if (predicate(root)) out.push(root);
+    if (Array.isArray(root.children)) {
+      for (const child of root.children) findAll(child, predicate, out);
+    }
+    return out;
+  }
+
+  function textOf(node) {
+    if (!node) return '';
+    if (typeof node.textContent === 'string' && (!node.children || !node.children.length)) return node.textContent;
+    let s = '';
+    for (const c of node.children || []) s += textOf(c);
+    return s || node.textContent || '';
+  }
+
+  return { byId, flushAsync, findAll, textOf, getOptions: () => currentOptions };
+}
+
+test('native settings modal updates rateReadHours in-place without recreating input, excludes hidden rateReadHours, and surfaces save errors', async () => {
+  let saveError = null;
+  const savedPayloads = [];
+  const dom = bootUiDom({
+    isServiceOrigin: false,
+    initialOptions: {
+      sites: [{ id: 'demo', site: 'https://demo.example.test' }],
+    },
+    onOptionsSet: async (next) => {
+      savedPayloads.push(structuredClone(next));
+      if (saveError) throw saveError;
+      return next;
+    },
+  });
+  await dom.flushAsync();
+
+  dom.byId['btn-global-native'].click();
+  assert.equal(dom.byId['native-config-dialog'].open, true);
+
+  const findRow = (labelFragment) => {
+    const grids = dom.findAll(dom.byId['native-dialog-body'], (el) => el.className?.includes('ed-grid'));
+    for (const grid of grids) {
+      for (let i = 0; i < grid.children.length - 1; i++) {
+        const lbl = grid.children[i];
+        if (lbl.tagName === 'LABEL' && dom.textOf(lbl).includes(labelFragment)) {
+          return { lbl, ctl: grid.children[i + 1] };
+        }
+      }
+    }
+    return null;
+  };
+
+  const topUpRow = findRow('充值折扣');
+  const rateReadRow = findRow('读取倍率间隔');
+  assert.ok(topUpRow && rateReadRow);
+  const topUpInput = dom.findAll(topUpRow.ctl, (el) => el.tagName === 'INPUT')[0];
+  const rateReadInput = dom.findAll(rateReadRow.ctl, (el) => el.tagName === 'INPUT')[0];
+  assert.ok(topUpInput && rateReadInput);
+
+  assert.equal(rateReadRow.lbl.hidden, true);
+  assert.equal(rateReadRow.ctl.hidden, true);
+
+  // Typing a positive topUpRate unhides rateReadHours in place without replacing topUpInput DOM node
+  topUpInput.value = '1.5';
+  topUpInput.dispatchEvent('input');
+  assert.equal(rateReadRow.lbl.hidden, false);
+  assert.equal(rateReadRow.ctl.hidden, false);
+  assert.equal(findRow('充值折扣').ctl.children.some((c) => c === topUpInput || dom.findAll(c, (x) => x === topUpInput).length > 0), true);
+
+  // Entering invalid rateReadHours then clearing topUpRate hides rateReadHours and skips its validation on save
+  rateReadInput.value = '999';
+  rateReadInput.dispatchEvent('input');
+  topUpInput.value = '';
+  topUpInput.dispatchEvent('input');
+  assert.equal(rateReadRow.lbl.hidden, true);
+  assert.equal(rateReadRow.ctl.hidden, true);
+
+  saveError = new Error('disk full');
+  dom.byId['native-dialog-save'].click();
+  await dom.flushAsync();
+  assert.equal(dom.byId['native-config-dialog'].open, true);
+  assert.match(dom.byId['native-dialog-error'].textContent, /disk full/);
+
+  saveError = null;
+  dom.byId['native-dialog-save'].click();
+  await dom.flushAsync();
+  assert.equal(dom.byId['native-config-dialog'].open, false);
+  assert.equal(dom.getOptions().nativeDefaults, undefined);
+
+  // When saved with topUpRate + rateReadHours and topUpRate is reset back to built-in default, hidden rateReadHours does not keep Reset enabled
+  const domReset = bootUiDom({
+    isServiceOrigin: false,
+    initialOptions: {
+      nativeDefaults: { topUpRate: 2, rateReadHours: 24 },
+      sites: [{ id: 'demo', site: 'https://demo.example.test' }],
+    },
+  });
+  await domReset.flushAsync();
+  domReset.byId['btn-global-native'].click();
+  assert.equal(domReset.byId['native-dialog-reset'].disabled, false);
+  const topUpBadgeChip = domReset.findAll(
+    domReset.findAll(domReset.byId['native-dialog-body'], (el) => el.tagName === 'LABEL' && domReset.textOf(el).includes('充值折扣'))[0],
+    (el) => el.tagName === 'BUTTON',
+  )[0];
+  assert.ok(topUpBadgeChip);
+  topUpBadgeChip.click();
+  assert.equal(domReset.byId['native-dialog-reset'].disabled, true);
+});
+
+test('connectToService retries transient 403s on service origin and closing confirm dialog clears pendingPlan', async () => {
+  let phase = 'boot';
+  let reconnectAccountsAttempts = 0;
+  let applyCalls = 0;
+  const sampleAccounts = [
+    { id: 'acc-1', slotId: 'sub2api-demo', label: 'a@b.test', site: 'https://demo.example.test', email: 'a@b.test', mode: 'plugin', modes: ['plugin'] },
+  ];
+
+  const dom = bootUiDom({
+    isServiceOrigin: true,
+    initialHash: '#key=' + 'a'.repeat(64),
+    initialOptions: {
+      nativeSyncSession: { key: 'a'.repeat(64), expires: Date.now() - 1000 },
+      sites: [{ id: 'demo', site: 'https://demo.example.test' }],
+    },
+    fetchImpl: async (url) => {
+      const target = String(url);
+      if (target.endsWith('/api/accounts')) {
+        if (phase === 'reconnect') {
+          reconnectAccountsAttempts++;
+          if (reconnectAccountsAttempts <= 2) {
+            return Response.json({ error: 'expired' }, { status: 403 });
+          }
+        }
+        return Response.json({ accounts: sampleAccounts, sites: [] });
+      }
+      if (target.endsWith('/api/preview')) {
+        return Response.json({
+          id: 'plan-1',
+          label: 'Demo',
+          mode: 'group',
+          saveSession: true,
+          changes: { created: [{ id: 'sub2api-demo', name: 'Demo' }], updated: [], deleted: [] },
+          references: [],
+        });
+      }
+      if (target.endsWith('/api/apply')) {
+        applyCalls++;
+        return Response.json({ ok: true });
+      }
+      return Response.json({});
+    },
+  });
+  await dom.flushAsync();
+
+  phase = 'reconnect';
+  dom.byId['btn-connect-service'].click();
+  await dom.flushAsync();
+  assert.equal(reconnectAccountsAttempts, 3);
+
+  const actionWrap = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('inline-account-bar'))[0];
+  assert.ok(actionWrap, 'service should stay ready and render account controls after 403 retries succeed');
+  const previewBtn = actionWrap.children.find((child) => child.tagName === 'BUTTON');
+  assert.ok(previewBtn);
+
+  previewBtn.click();
+  await dom.flushAsync();
+  assert.equal(dom.byId['confirmation'].open, true);
+
+  // Closing the dialog (e.g. Escape) clears pendingPlan so a stray confirm-apply click cannot apply
+  dom.byId['confirmation'].close();
+  dom.byId['confirm-apply'].click();
+  await dom.flushAsync();
+  assert.equal(applyCalls, 0);
+});

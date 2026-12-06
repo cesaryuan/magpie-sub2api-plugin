@@ -4,7 +4,7 @@ import {
   ID, ApiError, normalizeSite, request, login, ensureSession,
   authenticatedRequest, checkinOnce, usageOnce, accountInfo, meta, readModelKey,
   readKeyList, readAvailableGroups, createApiKey, deleteApiKey, savedApiKeys,
-  savedKeyRecords
+  savedKeyRecords, parsePaymentRechargeRate, readSiteRechargeRate
 } from '../internal.mjs';
 
 const SITE = 'https://api.example.test';
@@ -1276,4 +1276,80 @@ test('create and delete mutations do not replay after a 401', async () => {
     });
     assert.equal(q.calls.length, 1, `${name} must not replay`);
   }
+});
+
+test('readKeyList allows Go-style pages: 0 only for an empty page 1 with total: 0', async () => {
+  const empty = queue(envelope({ items: [], total: 0, page: 1, page_size: 100, pages: 0 }));
+  const okResult = await readKeyList(nestedAuth(), { fetchImpl: empty.fetchImpl });
+  assert.deepEqual(okResult.keys, []);
+
+  for (const bad of [
+    { items: [{ id: 1, key: 'sk-synthetic-zero-pages', status: 'active' }], total: 1, page: 1, page_size: 100, pages: 0 },
+    { items: [], total: 5, page: 1, page_size: 100, pages: 0 },
+  ]) {
+    const q = queue(envelope(bad));
+    await assert.rejects(readKeyList(nestedAuth(), { fetchImpl: q.fetchImpl }), (error) => {
+      assert.ok(error instanceof ApiError);
+      return true;
+    });
+  }
+});
+
+test('checkinOnce carries rotated tokens from checkin/status fallback and ambiguous POST into subsequent requests', async () => {
+  const rotatedFallback = queue(
+    rejection(401, { code: 401, message: 'expired' }),
+    envelope(authData()),
+    rejection(404, { code: 404, message: 'not found' }),
+    envelope(siteCheckinStatus({ checked_in: false })),
+    envelope({ checked_in: true, reward: 0.5 })
+  );
+  const resFallback = await checkinOnce(nestedAuth(), { fetchImpl: rotatedFallback.fetchImpl });
+  assert.equal(resFallback.outcome, 'claimed');
+  assert.equal(
+    rotatedFallback.calls.filter((call) => String(call.url).endsWith('/api/v1/auth/refresh')).length,
+    1
+  );
+  assert.equal(rotatedFallback.calls[3].init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+  assert.equal(rotatedFallback.calls[4].init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+
+  const rotatedReread = queue(
+    envelope(checkinStatus({ checked_in_today: false })),
+    rejection(401, { code: 401, message: 'expired' }),
+    envelope(authData()),
+    new TypeError('socket closed after checkin'),
+    envelope(checkinStatus({ checked_in_today: true, reward: 0.5 }))
+  );
+  const resReread = await checkinOnce(nestedAuth(), { fetchImpl: rotatedReread.fetchImpl });
+  assert.equal(resReread.outcome, 'done');
+  assert.equal(
+    rotatedReread.calls.filter((call) => String(call.url).endsWith('/api/v1/auth/refresh')).length,
+    1
+  );
+  assert.equal(rotatedReread.calls[4].init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+});
+
+test('parsePaymentRechargeRate returns payment_disabled before reading multipliers and readSiteRechargeRate avoids retrying expired sessions', async () => {
+  assert.deepEqual(
+    parsePaymentRechargeRate({ enabled: false, balance_recharge_multiplier: 10 }),
+    { ok: false, reason: 'payment_disabled' }
+  );
+  assert.deepEqual(
+    parsePaymentRechargeRate({ config: { enabled: false, balance_recharge_multiplier: 10 } }),
+    { ok: false, reason: 'payment_disabled' }
+  );
+
+  const q = queue(
+    rejection(401, { code: 401, message: 'expired' }),
+    rejection(401, { code: 401, message: 'refresh expired' }),
+    envelope({ balance_recharge_multiplier: 12.5, default_currency: 'CNY' })
+  );
+  const rate = await readSiteRechargeRate(nestedAuth({ password: '' }), { fetchImpl: q.fetchImpl });
+  assert.equal(rate.ok, true);
+  assert.equal(rate.topUpRate, 0.08);
+  assert.equal(
+    q.calls.filter((call) => String(call.url).endsWith('/api/v1/auth/refresh')).length,
+    1
+  );
+  assert.equal(q.calls[2].url.endsWith('/api/v1/payment/config'), true);
+  assert.equal(q.calls[2].init?.headers?.authorization, undefined);
 });
