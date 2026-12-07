@@ -199,7 +199,7 @@ async function readBoundedBody(response, onError, controller) {
 }
 export async function request(site, path, opts = {}) {
   const { url, base, prefix } = endpoint(site, path);
-  if (opts.format !== undefined && opts.format !== 'openai') throw new ApiError('invalid_format', 'The response format is not supported.', { reason: 'invalid_format' });
+  if (opts.format !== undefined && !['openai', 'gemini', 'raw'].includes(opts.format)) throw new ApiError('invalid_format', 'The response format is not supported.', { reason: 'invalid_format' });
   url.search = querySuffix(opts.query);
   const method = String(opts.method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new ApiError('invalid_method', 'The request method is not supported.', { reason: 'invalid_method' });
@@ -208,7 +208,8 @@ export async function request(site, path, opts = {}) {
   const headers = { accept: 'application/json' };
   if (opts.token !== undefined && opts.token !== null) {
     if (!nonEmpty(opts.token)) throw new ApiError('invalid_token', 'The access token is invalid.', { reason: 'invalid_token' });
-    headers.authorization = `Bearer ${opts.token}`;
+    if (opts.format === 'gemini') headers['x-goog-api-key'] = opts.token;
+    else headers.authorization = `Bearer ${opts.token}`;
   }
   let body;
   if (opts.body !== undefined) {
@@ -249,6 +250,25 @@ export async function request(site, path, opts = {}) {
         throw new ApiError('invalid_response', 'The server returned an invalid model list.', { status, reason: 'malformed' });
       }
       return parsed.data;
+    }
+    if (opts.format === 'gemini') {
+      if (Object.hasOwn(parsed, 'code') && parsed.code !== 0) throw new ApiError('api_error', 'The server rejected the request.', { status, serverCode, reason: serverReason(parsed) || 'rejected' });
+      if (!Array.isArray(parsed.models)) {
+        throw new ApiError('invalid_response', 'The server returned an invalid model list.', { status, reason: 'malformed' });
+      }
+      return parsed.models
+        .map((entry) => {
+          if (!isObject(entry)) return null;
+          const rawName = nonEmpty(entry.name) ? entry.name.trim() : nonEmpty(entry.id) ? entry.id.trim() : '';
+          const id = rawName.replace(/^models\//, '');
+          if (!id) return null;
+          const display = nonEmpty(entry.displayName) ? entry.displayName.trim() : id;
+          return { ...entry, id, name: display };
+        })
+        .filter(Boolean);
+    }
+    if (opts.format === 'raw') {
+      return parsed;
     }
     if (parsed.code !== 0) throw new ApiError('api_error', 'The server rejected the request.', { status, serverCode, reason: serverReason(parsed) || 'rejected' });
     return parsed.data;
@@ -1030,6 +1050,24 @@ export async function usageOnce(auth, opts = {}) {
   const user = [data.username, data.email, authField(auth, 'loginEmail'), authField(auth, 'email')].find(nonEmpty);
   if (!user) return { error: 'The account identity is unavailable.', windows: [] };
   return { user, balance: `$${balance.toFixed(2)}`, windows: [] };
+}
+
+export async function keyUsageOnce(auth, opts = {}) {
+  const signal = withBudget(opts.signal, USAGE_BUDGET);
+  const rawSite = authField(auth, 'site');
+  const keys = savedApiKeys(auth);
+  const token = keys.find((item) => item.usable && nonEmpty(item.key))?.key || (nonEmpty(auth?.key) ? auth.key : '');
+  const user = [authField(auth, 'loginEmail'), authField(auth, 'email')].find(nonEmpty);
+  if (!nonEmpty(rawSite) || !token) return { error: 'Wallet balance is unavailable.', windows: [] };
+  let site;
+  try { site = normalizeSite(rawSite); } catch { return { error: 'Wallet balance is unavailable.', windows: [] }; }
+  let data;
+  try { data = await request(site, '/v1/usage', { fetchImpl: opts.fetchImpl, signal, timeoutMs: opts.timeoutMs, token, format: 'raw' }); }
+  catch (error) { return { error: error instanceof ApiError ? error.message : 'Wallet balance is unavailable.', windows: [] }; }
+  const payload = isObject(data?.data) ? data.data : data;
+  const remaining = [payload?.remaining, payload?.balance].find((value) => typeof value === 'number' && Number.isFinite(value));
+  if (remaining === undefined) return { error: 'Wallet balance is unavailable.', windows: [] };
+  return { ...(user ? { user } : {}), balance: `$${remaining.toFixed(2)}`, windows: [] };
 }
 
 export function parsePaymentRechargeRate(data) {

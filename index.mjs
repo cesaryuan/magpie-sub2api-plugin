@@ -4,13 +4,15 @@ import { hostname } from "node:os"
 import path from "node:path"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey, geminiBase,
-  isAmbiguousMutation, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
+  isAmbiguousMutation, keyUsageOnce, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
   readAvailableGroups, readKeyList, readSiteRechargeRate, request, savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
-import { MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isImageOnlyModel } from "./models.mjs"
+import {
+  MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isGeminiImageModel, isImageOnlyModel,
+} from "./models.mjs"
 import { cleanSiteName, compactPersistedIcon, discoverSiteIcon, validateIconValue } from "./icon.mjs"
 import { sanitizeNativeConfig } from "./native-config.mjs"
-import { groupKeys, openAIImageGroupStatus } from "./native-providers.mjs"
+import { geminiImageGroupStatus, groupKeys, openAIImageGroupStatus } from "./native-providers.mjs"
 import { startNativeSettings } from "./native-settings.mjs"
 import { createAccountSettings } from "./settings-accounts.mjs"
 
@@ -66,6 +68,15 @@ function operationChoice(value) {
 
 function isHybridPlatform(platform) {
   return String(platform ?? "").toLowerCase().includes("antigravity")
+}
+
+function isGeminiPlatform(platform) {
+  const name = String(platform ?? "").toLowerCase()
+  return name.includes("gemini") || name.includes("google")
+}
+
+function isGeminiImageCompanion(auth) {
+  return meta(auth, "sub2apiCompanion") === "gemini-image"
 }
 
 function bareModelName(modelId) {
@@ -948,10 +959,35 @@ function describeModelListErrors(errors) {
   return ""
 }
 
+async function fetchModelListForKey(site, key, { signal, timeoutMs = 8_000, preferGemini = false } = {}) {
+  let firstError = null
+  try {
+    const items = await request(site, "/v1/models", {
+      token: key.key, format: "openai", signal, timeoutMs,
+    })
+    if (Array.isArray(items) && items.length) return items
+    if (!preferGemini && !isGeminiPlatform(key.platform)) return Array.isArray(items) ? items : []
+  } catch (error) {
+    if (signal?.aborted) throw error
+    if (!preferGemini && !isGeminiPlatform(key.platform)) throw error
+    firstError = error
+  }
+  try {
+    const items = await request(site, "/v1beta/models", {
+      token: key.key, format: "gemini", signal, timeoutMs,
+    })
+    return Array.isArray(items) ? items : []
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw firstError ?? error
+  }
+}
+
 async function discoverModelSources(site, keys, protocol, opts = {}) {
   const usable = keys.filter((key) => key.usable).slice(0, MAX_SAVED_KEYS)
   const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(15_000) : undefined
   const signal = timeout && opts.signal ? AbortSignal.any([opts.signal, timeout]) : opts.signal ?? timeout
+  const filterItems = typeof opts.filterItems === "function" ? opts.filterItems : null
   const sources = []
   let index = 0
   const worker = async () => {
@@ -960,9 +996,11 @@ async function discoverModelSources(site, keys, protocol, opts = {}) {
       if (current >= usable.length) return
       const key = usable[current]
       try {
-        const items = await request(site, "/v1/models", {
-          token: key.key, format: "openai", signal, timeoutMs: 8_000,
+        const rawItems = await fetchModelListForKey(site, key, {
+          signal, timeoutMs: 8_000, preferGemini: protocol === "gemini",
         })
+        const items = filterItems ? rawItems.filter(filterItems) : rawItems
+        if (filterItems && !items.length) continue
         sources.push({
           items,
           npm: protocolNpm(protocol, key.platform),
@@ -1725,11 +1763,15 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
+        if (isGeminiImageCompanion(auth)) return keyUsageOnce(auth, { signal })
         return usageOnce(auth, { signal, save: persistAuth })
       },
 
       async checkin(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
+        if (isGeminiImageCompanion(auth)) {
+          return { outcome: "ineligible", message: "每日签到由主账号会话统一管理。" }
+        }
         return checkinOnce(auth, { signal, save: persistAuth })
       },
     },
@@ -1738,14 +1780,15 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
       id: providerId,
       async models(provider, { auth, signal } = {}) {
         if (!auth) return {}
-        const site = meta(auth, "site") || pinnedSite, protocol = protocolChoice(meta(auth, "protocol"))
+        const companion = isGeminiImageCompanion(auth)
+        const site = meta(auth, "site") || pinnedSite, protocol = companion ? "gemini" : protocolChoice(meta(auth, "protocol"))
         if (!site) throw new Error(`${providerName} 站点缺失，请重新登录`)
         if (!explicitIcon) {
           const savedIcon = validateIconValue(meta(auth, "siteIcon"))
           if (savedIcon) discoveredIcon = savedIcon
         }
         let keys = savedApiKeys(auth), effectiveAuth = auth
-        if (hasPanelAuth(auth)) {
+        if (!companion && hasPanelAuth(auth)) {
           const synced = await syncPanelKeys(auth, { signal, save: persistAuth, flights: syncFlights, enrichGroups: siteMetaAuto })
           keys = synced.keys
           effectiveAuth = synced.auth
@@ -1754,19 +1797,30 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
             throw new Error(`${providerName} 模型 Key 缺失，请重新登录`)
           }
         } else if (!keys.length) {
+          if (companion) return {}
           throw new Error(`${providerName} 模型 Key 缺失，请重新登录`)
         }
         const modelErrors = []
         try {
-          const sources = await discoverModelSources(site, keys, protocol, { signal, errors: modelErrors })
-          if (!sources.length) throw new Error("no model source")
+          const sources = await discoverModelSources(site, keys, protocol, {
+            signal,
+            errors: modelErrors,
+            ...(companion ? { filterItems: isGeminiImageModel } : {}),
+          })
+          if (!sources.length) {
+            if (companion && !modelErrors.length) return {}
+            throw new Error("no model source")
+          }
           const catalog = catalogFromSources(sources, {
             apiUrl: apiBase(site),
             apiUrlForNpm: (npm) => apiUrlForProtocol(site, npm),
           })
-          if (!catalog.models) throw new Error("no models")
+          if (!catalog.models) {
+            if (companion && !modelErrors.length) return {}
+            throw new Error("no models")
+          }
           rememberRoutes(effectiveAuth, catalog.routes)
-          if (siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
+          if (!companion && siteMetaAuto && (!discoveredIcon || !cleanSiteName(meta(effectiveAuth, "siteName")))) {
             const found = await ensureSiteMeta(site, { signal, enabled: true, dir: input?.directory })
             if (!explicitIcon && found.icon) discoveredIcon = found.icon
             const merged = mergeSiteMeta(effectiveAuth, site, found)
@@ -1782,51 +1836,84 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
   }
 }
 
-/** Discover chat picks and Images API models separately for the generated native cards. */
-async function fetchNativeModels(site, keys, mode, { signal, includeChat = true } = {}) {
+/** Discover chat picks, OpenAI Images API models, and pure Gemini image groups for native cards. */
+async function fetchNativeModels(site, keys, mode, { signal, includeChat = true, priorGeminiImageGroups = null } = {}) {
   const groups = [...groupKeys(keys)]
-  const openAISite = mode === "site" && openAIImageGroupStatus(keys) === true
-  const entries = groups.map(([groupKey, members]) => ({
-    groupKey, members, images: mode === "site" ? openAISite : openAIImageGroupStatus(members) === true,
-  })).filter(({ images }) => includeChat || images)
+  const priorGemini = priorGeminiImageGroups instanceof Set
+    ? priorGeminiImageGroups
+    : new Set(Array.isArray(priorGeminiImageGroups) ? priorGeminiImageGroups : [])
+  const entries = groups.map(([groupKey, members]) => {
+    const openAIStatus = openAIImageGroupStatus(members)
+    const geminiStatus = geminiImageGroupStatus(members)
+    return {
+      groupKey,
+      members,
+      images: openAIStatus === true,
+      gemini: geminiStatus === true,
+      geminiStatus,
+    }
+  })
+  const toFetch = entries.filter(({ images, gemini }) => includeChat || images || gemini)
   const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(10_000) : undefined
   const effSignal = timeout && signal ? AbortSignal.any([signal, timeout]) : signal ?? timeout
   const modelsByTarget = new Map()
   const imageModelsByTarget = new Map()
+  const geminiImageGroups = new Set()
+  const geminiImageItemsByGroup = new Map()
+  // Preserve prior Gemini image group classification when platform metadata is transiently missing.
+  for (const { groupKey, geminiStatus } of entries) {
+    if (geminiStatus === undefined && priorGemini.has(groupKey)) geminiImageGroups.add(groupKey)
+  }
   let cursor = 0
-  /** Read each group's catalog once for both the chat picks and the image routes. */
+  /** Read each group's catalog once for chat picks, OpenAI image routes, and Gemini image group detection. */
   const worker = async () => {
     for (;;) {
       const idx = cursor++
-      if (idx >= entries.length) return
-      const { groupKey, members, images } = entries[idx]
+      if (idx >= toFetch.length) return
+      const { groupKey, members, images, gemini, geminiStatus } = toFetch[idx]
       const chosen = members.find((k) => k?.key)
       if (!chosen) continue
       try {
-        const items = await request(site, "/v1/models", {
-          token: chosen.key, format: "openai", signal: effSignal, timeoutMs: 6_000,
+        const items = await fetchModelListForKey(site, chosen, {
+          signal: effSignal, timeoutMs: 6_000, preferGemini: gemini,
         })
         if (!Array.isArray(items)) continue
         const chat = new Set()
         const image = new Set()
+        const geminiImageItems = []
         for (const item of items) {
           const id = typeof item?.id === "string" ? item.id.trim() : ""
           if (!id) continue
+          if (gemini && isGeminiImageModel(item)) {
+            geminiImageItems.push(item)
+            continue
+          }
           if (images && isImageOnlyModel(item)) image.add(id)
-          else if (includeChat && isChatModelItem(item)) chat.add(id)
+          else if (isChatModelItem(item)) chat.add(id)
         }
-        if (chat.size) modelsByTarget.set(groupKey, [...chat])
+        if (gemini && geminiImageItems.length > 0 && chat.size === 0) {
+          geminiImageGroups.add(groupKey)
+          geminiImageItemsByGroup.set(groupKey, geminiImageItems)
+          continue
+        }
+        if (includeChat && chat.size) modelsByTarget.set(groupKey, [...chat])
         if (images) imageModelsByTarget.set(groupKey, [...image])
       } catch {
-        // An unreadable catalog leaves previously discovered image routes in place.
+        // An unreadable catalog leaves previously discovered image routes and Gemini image groups in place.
+        if (geminiStatus !== false && priorGemini.has(groupKey)) {
+          geminiImageGroups.add(groupKey)
+        }
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker))
+  await Promise.all(Array.from({ length: Math.min(4, toFetch.length) }, worker))
   if (mode === "site") {
+    const remainingGroups = entries.filter(({ groupKey }) => !geminiImageGroups.has(groupKey))
+    const remainingKeys = remainingGroups.flatMap(({ members }) => members)
+    const openAISite = remainingKeys.length > 0 && openAIImageGroupStatus(remainingKeys) === true
     const chat = [...new Set([...modelsByTarget.values()].flat())]
-    const images = [...new Set([...imageModelsByTarget.values()].flat())]
-    const completeImages = openAISite && imageModelsByTarget.size === groups.length
+    const images = [...new Set(remainingGroups.flatMap(({ groupKey }) => imageModelsByTarget.get(groupKey) ?? []))]
+    const completeImages = openAISite && remainingGroups.every(({ groupKey }) => imageModelsByTarget.has(groupKey))
     modelsByTarget.clear()
     imageModelsByTarget.clear()
     if (chat.length) modelsByTarget.set("site", chat)
@@ -1835,7 +1922,7 @@ async function fetchNativeModels(site, keys, mode, { signal, includeChat = true 
       imageModelsByTarget.set("site", images)
     }
   }
-  return { modelsByTarget, imageModelsByTarget }
+  return { modelsByTarget, imageModelsByTarget, geminiImageGroups, geminiImageItemsByGroup }
 }
 
 /** Run background sync only in the plugin host started by the listening Magpie gateway. */
@@ -1874,6 +1961,65 @@ function scheduleNativeSync(configDir, refresh, log, intervalMinutes) {
   }
 
   job.timer = setTimeout(run, NATIVE_SYNC_FIRST).unref()
+}
+
+/** Build a plugin-mode companion auth entry scoped solely to Gemini image groups (no panel tokens). */
+function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups, itemsByGroup, priorAuth } = {}) {
+  const usable = keys.filter((key) => key.usable && nonEmpty(key.key))
+  const selected = usable[0]
+  if (!selected) return null
+  const site = meta(auth, "site")
+  const siteName = cleanSiteName(meta(auth, "siteName"))
+  const persistedIcon = compactPersistedIcon(meta(auth, "siteIcon"))
+  const sources = []
+  if (itemsByGroup instanceof Map) {
+    for (const key of usable) {
+      const groupKey = key.groupId == null ? "ungrouped" : `group:${key.groupId}`
+      const items = itemsByGroup.get(groupKey)
+      if (!Array.isArray(items) || !items.length) continue
+      sources.push({
+        items,
+        npm: "@ai-sdk/google",
+        keyId: key.id,
+        ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
+        ...(key.groupName ? { groupName: key.groupName } : {}),
+        ...(key.rateMultiplier !== undefined ? { rateMultiplier: key.rateMultiplier } : {}),
+      })
+    }
+  }
+  const computedRoutes = sources.length
+    ? catalogFromSources(sources, {
+        apiUrl: apiBase(site),
+        apiUrlForNpm: (npm) => apiUrlForProtocol(site, npm),
+      }).routes
+    : null
+  const priorRoutes = meta(priorAuth, "modelRoutes")
+  const routes = isObject(computedRoutes) && Object.keys(computedRoutes).length
+    ? computedRoutes
+    : isObject(priorRoutes) && Object.keys(priorRoutes).length
+      ? priorRoutes
+      : null
+  const groupList = [...new Set(Array.isArray(groups) ? groups : [...(groups ?? [])])].sort()
+  return {
+    type: "api",
+    key: selected.key,
+    metadata: {
+      site,
+      email: formatAccountLabel(email, site, siteName),
+      loginEmail: email,
+      protocol: "gemini",
+      apiKeyId: selected.id,
+      apiPlatform: selected.platform || "gemini",
+      apiKeys: savedKeyRecords(usable, selected.id),
+      ...(routes ? { modelRoutes: routes } : {}),
+      sub2apiCompanion: "gemini-image",
+      sub2apiCompanionGroups: groupList,
+      sub2apiMode: mode,
+      ...(slotId ? { sub2apiSlot: slotId } : {}),
+      ...(siteName ? { siteName } : {}),
+      ...(persistedIcon ? { siteIcon: persistedIcon } : {}),
+    },
+  }
 }
 
 /** Run native auto-sync independently of the settings page's temporary capability. */
@@ -1921,6 +2067,7 @@ async function nativeSettings(input, options, slots) {
       })
       return { type: "api", key: result.key, metadata: result.metadata }
     },
+    makeGeminiImageCompanionAuth,
   })
   scheduleNativeSync(input.directory, automatic ? accountSettings.refreshNativeCards : null, log, options?.autoSyncIntervalMinutes)
   if (!page) return
@@ -1994,7 +2141,8 @@ export const _internal = {
   isHybridPlatform, nativeProtocol, nativeProtocols, parseGeminiUrl, encodeGeminiModelPath, apiUrlForProtocol,
   modelRequest, runModelRequest, selectRouteForRequest, parseNamespacedApiId,
   requestModelId, rewriteModelBody, rewriteGeminiRequest, extractMultipartBoundary, findMultipartModelSpan,
-  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel, formatRateMultiplier,
+  keyOptionLabel, groupOptionLabel, savedApiKeys, catalogFromSources, isImageOnlyModel, isGeminiImageModel, formatRateMultiplier,
+  fetchNativeModels, makeGeminiImageCompanionAuth,
   formatAccountLabel, discoverSiteIcon, validateIconValue, cleanSiteName,
   describeModelListErrors, cleanProviderName, normalizeProviderId, normalizeSiteSlots, resolveProviderSlots,
   clearSiteMetaCache: () => { siteMetaCache.clear(); siteMetaFlights.clear() },

@@ -24,6 +24,28 @@ const IMAGES_API_MARKERS = [
   "banana",
   "sensenova-u1",
 ]
+// Matches Magpie catalog.ImagesAPI: models drawn on an OpenAI-shaped images API or :predict,
+// not Gemini generateContent image models (e.g. gemini-3.1-flash-image, gemini-nano-banana-2.1).
+const DEDICATED_IMAGES_API_MARKERS = [
+  "gpt-image",
+  "chatgpt-image",
+  "dall-e",
+  "imagen",
+  "imagine",
+  "qwen-image",
+  "wanx",
+  "wan2",
+  "seedream",
+  "cogview",
+  "flux",
+  "stable-diffusion",
+  "sdxl",
+  "kolors",
+  "hidream",
+  "sensenova-u1",
+  "hy-image",
+  "h3-image",
+]
 
 function bareModelId(id) {
   const lower = String(id ?? "").toLowerCase()
@@ -89,6 +111,14 @@ function isDeclaredImageOnly(item) {
   return false
 }
 
+function isDedicatedImagesApiModelId(id) {
+  const lower = String(id ?? "").toLowerCase()
+  if (!lower || isVideoModelId(lower) || isNonImageUtilityId(lower)) return false
+  const bare = bareModelId(lower)
+  if (bare === "z-image" || bare.startsWith("z-image-")) return true
+  return DEDICATED_IMAGES_API_MARKERS.some((marker) => lower.includes(marker))
+}
+
 export function isImageOnlyModel(item) {
   const id = typeof item === "string" ? item : item?.id
   if (typeof id !== "string" || !id.trim()) return false
@@ -96,6 +126,13 @@ export function isImageOnlyModel(item) {
   if (isImagesApiModelId(id)) return true
   if (item && typeof item === "object") return isDeclaredImageOnly(item)
   return false
+}
+
+/** Return true for Gemini generateContent image models (recognized by Magpie pluginDrawsGemini). */
+export function isGeminiImageModel(item) {
+  const id = typeof item === "string" ? item : item?.id
+  if (!isImageOnlyModel(item)) return false
+  return !isDedicatedImagesApiModelId(id)
 }
 
 /** Return true for chat-capable models (excluding image-only, video, embedding, rerank, and audio utility models). */
@@ -238,7 +275,8 @@ function buildCatalog(sources, options = {}) {
       used.add(exposedId)
       const item = entry.item
       const imageOnly = Boolean(item.imageOnly)
-      const modelNpm = imageOnly ? "@ai-sdk/openai-compatible" : entry.npm
+      const geminiImage = imageOnly && entry.npm === "@ai-sdk/google" && !isDedicatedImagesApiModelId(item.id)
+      const modelNpm = imageOnly ? (geminiImage ? "@ai-sdk/google" : "@ai-sdk/openai-compatible") : entry.npm
       const baseName = entries.length > 1 ? `${item.name} \u00b7 ${groupLabel(entry)}` : item.name
       const rateText = formatRateMultiplier(item.rateMultiplier !== undefined ? item.rateMultiplier : entry.rateMultiplier)
       const displayName = rateText ? `${baseName} \u00b7 ${rateText}` : baseName

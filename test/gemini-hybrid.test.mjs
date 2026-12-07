@@ -139,9 +139,9 @@ test('plugin mode discovers Gemini models with /v1beta + @ai-sdk/google and rewr
     assert.equal(models['gemini-2.5-pro'].api.url, `${SITE}/tenant/v1beta`);
     assert.equal(models['gemini-2.5-pro'].api.id, 'g3:k33/gemini-2.5-pro');
 
-    // Image-only model stays on @ai-sdk/openai-compatible + /v1 for Magpie Image models section
-    assert.equal(models['gemini-3.1-flash-image'].api.npm, '@ai-sdk/openai-compatible');
-    assert.equal(models['gemini-3.1-flash-image'].api.url, `${SITE}/tenant/v1`);
+    // Gemini generateContent image model keeps @ai-sdk/google + /v1beta for Magpie pluginDrawsGemini
+    assert.equal(models['gemini-3.1-flash-image'].api.npm, '@ai-sdk/google');
+    assert.equal(models['gemini-3.1-flash-image'].api.url, `${SITE}/tenant/v1beta`);
     assert.deepEqual(models['gemini-3.1-flash-image'].capabilities.output, { text: false, image: true });
 
     const loader = await hooks.auth.loader(async () => auth);
@@ -160,15 +160,21 @@ test('plugin mode discovers Gemini models with /v1beta + @ai-sdk/google and rewr
     assert.equal(sent.headers.get('authorization'), null);
     assert.equal(await sent.text(), payload);
 
-    // Image model in the same Gemini group still works on /v1/images/generations
-    const imgRes = await loader.fetch(`${SITE}/tenant/v1/images/generations`, {
+    // Gemini image model draws via Magpie drawCodeAssist on :streamGenerateContent?alt=sse with x-goog-api-key
+    const drawPayload = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: 'cat' }] }],
+      generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
+    });
+    const imgRes = await loader.fetch(`${SITE}/tenant/v1/models/g3%3Ak33/gemini-3.1-flash-image:streamGenerateContent?alt=sse`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'g3:k33/gemini-3.1-flash-image', prompt: 'cat' }),
+      body: drawPayload,
     });
     assert.equal(imgRes.status, 200);
-    assert.equal(q.calls[2].input.headers.get('authorization'), `Bearer ${KEY_GEMINI}`);
-    assert.deepEqual(JSON.parse(await q.calls[2].input.text()), { model: 'gemini-3.1-flash-image', prompt: 'cat' });
+    assert.equal(q.calls[2].input.url, `${SITE}/tenant/v1beta/models/gemini-3.1-flash-image:streamGenerateContent?alt=sse`);
+    assert.equal(q.calls[2].input.headers.get('x-goog-api-key'), KEY_GEMINI);
+    assert.equal(q.calls[2].input.headers.get('authorization'), null);
+    assert.equal(await q.calls[2].input.text(), drawPayload);
 
     // Site prefix and protocol mismatch guards remain enforced
     const wrongPrefix = await loader.fetch(`${SITE}/v1beta/models/gemini-2.5-pro:generateContent`, {
@@ -247,9 +253,9 @@ test('plugin mode splits antigravity hybrid group by model family, handles cross
     assert.equal(models['g4:k44/gemini-2.5-pro'].api.npm, '@ai-sdk/google');
     assert.equal(models['g4:k44/gemini-2.5-pro'].api.url, `${SITE}/v1beta`);
 
-    // Non-Claude/Gemini and image models in antigravity stay on openai-compatible
-    assert.equal(models['gemini-3.1-flash-image'].api.npm, '@ai-sdk/openai-compatible');
-    assert.equal(models['gemini-3.1-flash-image'].api.url, `${SITE}/v1`);
+    // Gemini image models in antigravity stay on @ai-sdk/google + /v1beta; non-Claude/Gemini stay on openai-compatible
+    assert.equal(models['gemini-3.1-flash-image'].api.npm, '@ai-sdk/google');
+    assert.equal(models['gemini-3.1-flash-image'].api.url, `${SITE}/v1beta`);
     assert.equal(models['custom-mix'].api.npm, '@ai-sdk/openai-compatible');
     assert.equal(models['custom-mix'].api.url, `${SITE}/v1`);
 

@@ -346,6 +346,20 @@ export function openAIImageGroupStatus(keys) {
   return known ? true : undefined
 }
 
+/** Check whether a grouped Gemini-only key set can be hosted as a Gemini image plugin provider. */
+export function geminiImageGroupStatus(keys) {
+  let known = keys.length > 0
+  for (const key of keys) {
+    if (key.groupId == null) return false
+    const protos = keyProtocols(key)
+    if (protos.length !== 1 || protos[0] !== "gemini") return false
+    const name = String(key.platform ?? "").trim().toLowerCase()
+    if (name && !name.includes("gemini") && !name.includes("google")) return false
+    if (!name) known = false
+  }
+  return known ? true : undefined
+}
+
 /** Pick the primary Key ID for a group (lowest numeric ID first for stability across quota changes). */
 function primaryKeyId(members) {
   const sorted = members.slice().sort((a, b) => {
@@ -630,6 +644,7 @@ export function planNativeProviders({
   configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
   nativeConfig = null, modelsByTarget = null, imageModelsByTarget = null, allowUntracked = true,
+  migratedGroups = null, migratedKeySlugs = null,
 }) {
   const file = configFile(configDir, "providers.json")
   const { bytes, data } = providerSnapshot(file)
@@ -818,10 +833,22 @@ export function planNativeProviders({
     planImages(provider, record, imageModels)
   }
 
+  const migratedGroupSet = migratedGroups instanceof Set
+    ? migratedGroups
+    : new Set(Array.isArray(migratedGroups) ? migratedGroups : [])
+  const migratedSlugSet = migratedKeySlugs instanceof Set
+    ? migratedKeySlugs
+    : new Set(Array.isArray(migratedKeySlugs) ? migratedKeySlugs : [])
+
   for (const record of records) {
     if (matchedRecords.has(record)) continue
     const { provider, mode: previousMode } = record
-    const keepCard = previousMode === mode ? !prune : !exclusive
+    const migrated = previousMode === "group" && (
+      (record.groupKey && migratedGroupSet.has(record.groupKey)) ||
+      (record.keySlug && migratedSlugSet.has(record.keySlug)) ||
+      [provider.id, ...(provider.was ?? [])].some((id) => id.startsWith(`${baseId}-`) && migratedSlugSet.has(id.slice(baseId.length + 1)))
+    )
+    const keepCard = migrated ? false : (previousMode === mode ? !prune : !exclusive)
     planImages(provider, record, keepCard ? undefined : [])
     if (keepCard) {
       const managedRate = knownCards?.topUpRates?.[provider.id] ?? knownCards?.topUpRates?.[record.matchedId]
@@ -846,10 +873,58 @@ export function planNativeProviders({
   for (const pluginCard of deferredPluginCards) {
     const overlaps = data.providers.some((p) => p?.id === pluginCard.id && isNativeProvider(p) && !removedProviders.has(p))
     const id = overlaps ? `${pluginCard.id}-plugin` : pluginCard.id
-    const stored = data.providers.find((p) => p?.id === id && !isNativeProvider(p) && !removedProviders.has(p))
-    changes[pluginCard.action].push({ ...pluginCard, id })
-    if (mode === "plugin" && stored && pluginCard.role === "destination") {
+    let stored = data.providers.find((p) => p?.id === id && !isNativeProvider(p) && !removedProviders.has(p))
+    let settingsChanged = false
+    if (pluginCard.companion) {
+      const topUpRate = typeof resolvedConfig.effective.topUpRate === "number" && resolvedConfig.effective.topUpRate > 0
+        ? resolvedConfig.effective.topUpRate
+        : 0
+      const manualPriceRate = typeof resolvedConfig.effective.priceRate === "number" && resolvedConfig.effective.priceRate > 0
+        ? resolvedConfig.effective.priceRate
+        : null
+      const autoRates = Array.isArray(pluginCard.keys) && pluginCard.keys.length
+        ? resolveAutoRates("site", pluginCard.keys, resolvedConfig, topUpRate)
+        : null
+      const desiredPriceRate = manualPriceRate ?? autoRates?.autoPriceRate ?? null
+      const isNewCompanion = pluginCard.action === "created"
+      if (stored && (isNewCompanion || pluginCard.action === "updated")) {
+        const prev = JSON.stringify(stored)
+        for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
+        if (JSON.stringify(stored) !== prev) settingsChanged = true
+      }
+      if (isNewCompanion) {
+        const nextEntry = stored ? { ...stored } : { id }
+        if (resolvedConfig.effective.unlisted === true) nextEntry.unlisted = true
+        if (desiredPriceRate !== null) nextEntry.priceRate = desiredPriceRate
+        if (!stored && Object.keys(nextEntry).length > 1) {
+          data.providers.push(nextEntry)
+          stored = nextEntry
+          settingsChanged = true
+        } else if (stored && JSON.stringify(nextEntry) !== JSON.stringify(stored)) {
+          Object.assign(stored, nextEntry)
+          settingsChanged = true
+        }
+      } else if (stored) {
+        const prev = JSON.stringify(stored)
+        if (resolvedConfig.explicitKeys.has("unlisted")) {
+          if (resolvedConfig.effective.unlisted === true) stored.unlisted = true
+          else delete stored.unlisted
+        }
+        if (manualPriceRate !== null) {
+          stored.priceRate = manualPriceRate
+        } else if (desiredPriceRate !== null && !stored.priceRate) {
+          stored.priceRate = desiredPriceRate
+        }
+        if (JSON.stringify(stored) !== prev) settingsChanged = true
+      }
+    } else if (mode === "plugin" && stored && pluginCard.role === "destination") {
       for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
+    }
+    const { keys: _ignoredKeys, companion: _ignoredCompanion, ...publicCard } = pluginCard
+    if (pluginCard.action === "created" || pluginCard.action === "updated" || pluginCard.action === "deleted") {
+      changes[pluginCard.action].push({ ...publicCard, id })
+    } else if (settingsChanged) {
+      changes.updated.push({ ...publicCard, id, action: "updated" })
     }
   }
 

@@ -10,9 +10,34 @@ import {
 import { resolveNativeConfig } from "./native-config.mjs"
 
 const ARCHIVE = "native-sub2api-session#"
+const GEMINI_IMAGE_COMPANION = "gemini-image"
 const BALANCE_CACHE_TTL = 60_000
 const BALANCE_ERROR_TTL = 15_000
 const BALANCE_CACHE_LIMIT = 64
+
+function isCompanionEntry(entry) {
+  return meta(entry?.auth, "sub2apiCompanion") === GEMINI_IMAGE_COMPANION
+}
+
+function primaryEntry(entries) {
+  return entries.find((entry) => !isCompanionEntry(entry) && entry.configured)
+    || entries.find((entry) => !entry.archived && !isCompanionEntry(entry))
+    || entries.find((entry) => entry.archived)
+    || entries[0]
+}
+
+function sanitizeKeySlug(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^[-_.]+|[-_.]+$/g, "")
+}
+
+function keyGroupToken(key) {
+  return key?.groupId == null ? "ungrouped" : `group:${key.groupId}`
+}
 
 /** Hash the relay and account to identify a login without exposing its email in an auth key. */
 function accountId(site, email) {
@@ -56,7 +81,7 @@ function referencesFor(dir, plan) {
 
 /** Provide the settings page with account discovery, mode previews and exclusive mode changes. */
 export function createAccountSettings({
-  input, slots, readKeys, readUsage, readRechargeRate, makePluginAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
+  input, slots, readKeys, readUsage, readRechargeRate, makePluginAuth, makeGeminiImageCompanionAuth, nativeProtocol, nativeProtocols, extractRawEmail, formatAccountLabel,
   credentialsChanged, credentialUpdate, siteMeta, readCachedSiteMeta, globalNativeDefaults = {}, globalAutoSyncKeys = false, fetchNativeModels,
 }) {
   const dir = input.directory
@@ -71,6 +96,8 @@ export function createAccountSettings({
     const groups = {}
     const topUpRates = {}
     const imageModels = {}
+    const geminiImageGroups = new Set()
+    let geminiImagePlugin = ""
     let siteCard = ""
     for (const entry of entries ?? []) {
       const saved = meta(entry.auth, "nativeCards")
@@ -89,13 +116,21 @@ export function createAccountSettings({
       for (const [id, models] of Object.entries(saved.imageModels ?? {})) {
         if (Array.isArray(models)) imageModels[id] = models.filter((model) => typeof model === "string" && model)
       }
+      for (const g of Array.isArray(saved.geminiImageGroups) ? saved.geminiImageGroups : []) {
+        if (typeof g === "string" && g) geminiImageGroups.add(g)
+      }
+      if (!geminiImagePlugin && typeof saved.geminiImagePlugin === "string" && saved.geminiImagePlugin) {
+        geminiImagePlugin = saved.geminiImagePlugin
+      }
     }
-    if (!siteCard && !Object.keys(groups).length) return null
+    if (!siteCard && !Object.keys(groups).length && !geminiImageGroups.size) return null
     return {
       ...(siteCard ? { site: siteCard } : {}),
       ...(Object.keys(groups).length ? { groups } : {}),
       ...(Object.keys(topUpRates).length ? { topUpRates } : {}),
       ...(Object.keys(imageModels).length ? { imageModels } : {}),
+      ...(geminiImageGroups.size ? { geminiImageGroups: [...geminiImageGroups].sort() } : {}),
+      ...(geminiImagePlugin ? { geminiImagePlugin } : {}),
     }
   }
 
@@ -178,7 +213,7 @@ export function createAccountSettings({
     const bySlot = new Map()
     const entriesList = [...accounts.entries()]
     for (const [id, account] of entriesList) {
-      const session = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      const session = primaryEntry(account.entries)
       const rawSaved = meta(session.auth, "sub2apiSlot")
       const savedSlotId = typeof rawSaved === "string" && rawSaved && !rawSaved.startsWith("native-sub2api-session") ? rawSaved : ""
       const pluginSlotId = !session.archived ? session.provider : ""
@@ -240,7 +275,7 @@ export function createAccountSettings({
     })
     const accounts = [...found.accounts].map(([id, account]) => {
       const { site, email, entries } = account
-      const session = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+      const session = primaryEntry(entries)
       const assignedSlot = assignments.byAccount.get(id) || null
       const { slot, effectiveSlotId } = assignedSlot
         ? { slot: assignedSlot, effectiveSlotId: assignedSlot.id }
@@ -255,8 +290,11 @@ export function createAccountSettings({
       }
       const modes = existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)
       const nativeIds = existingNativeProviderIds(dir, site, email.toLowerCase(), lookupOpts)
-      if (entries.some((entry) => !entry.archived)) modes.unshift("plugin")
+      if (entries.some((entry) => !entry.archived && !isCompanionEntry(entry))) modes.unshift("plugin")
       const remembered = meta(session.auth, "sub2apiMode")
+      if (!modes.length && entries.some((entry) => isCompanionEntry(entry)) && (remembered === "group" || remembered === "site")) {
+        modes.push(remembered)
+      }
       const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
       const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
       const cachedBalance = balanceCache.get(id)
@@ -291,7 +329,7 @@ export function createAccountSettings({
 
     const startedAt = Date.now()
     const task = (async () => {
-      const source = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      const source = primaryEntry(account.entries)
       if (typeof readUsage !== "function") {
         return { error: "余额查询不可用", fetchedAt: Date.now() }
       }
@@ -398,7 +436,7 @@ export function createAccountSettings({
       : 10_000
     const signal = AbortSignal.timeout(clampedTimeout)
     if (account?.entries?.length) {
-      const source = account.entries.find((e) => e.configured) || account.entries.find((e) => !e.archived) || account.entries[0]
+      const source = primaryEntry(account.entries)
       return await readRechargeRate(source.auth, {
         signal,
         async save(updated) {
@@ -467,7 +505,7 @@ export function createAccountSettings({
     }
     const assignments = assignSlots(found.accounts)
     const { site, email, entries } = current
-    const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+    const source = primaryEntry(entries)
     const pluginEntries = entries.filter((entry) => !entry.archived)
     const knownCards = knownCardsFor(entries)
     const otherKnownIds = otherKnownIdsFor(found.accounts, selected)
@@ -537,7 +575,7 @@ export function createAccountSettings({
       throw new Error("该站点关联的账号已变更，请刷新后重试")
     }
     const { site, email, entries } = current
-    const source = entries.find((entry) => entry.configured) || entries.find((entry) => !entry.archived) || entries[0]
+    const source = primaryEntry(entries)
     const pluginEntries = entries.filter((entry) => !entry.archived)
     const archive = entries.find((entry) => entry.archived)
     const knownCards = knownCardsFor(entries)
@@ -556,7 +594,7 @@ export function createAccountSettings({
       otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
     }
     const rememberedMode = meta(source.auth, "sub2apiMode") ||
-      (pluginEntries.length ? "plugin" : existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)[0] || "group")
+      (pluginEntries.some((entry) => !isCompanionEntry(entry)) ? "plugin" : existingNativeModes(dir, site, email.toLowerCase(), lookupOpts)[0] || "group")
     const targetKey = archive?.key || (ARCHIVE + selected)
     const old = entries.filter((entry) => entry.key !== targetKey)
 
@@ -638,9 +676,7 @@ export function createAccountSettings({
     let found = state()
     const current = found.accounts.get(selected)
     const signal = AbortSignal.timeout(45_000)
-    const source = current?.entries.find((entry) => entry.configured)
-      || current?.entries.find((entry) => !entry.archived)
-      || current?.entries[0]
+    const source = current ? primaryEntry(current.entries) : null
     if (automatic && (!source?.archived || meta(source.auth, "sub2apiMode") !== mode)) return null
     if (selected && !source) throw new Error("该账号已退出，请重新登录")
     let site, auth
@@ -666,7 +702,8 @@ export function createAccountSettings({
     const id = accountId(site, email)
     const assignments = assignSlots(found.accounts)
     const previous = found.accounts.get(id)?.entries ?? []
-    const pluginEntries = previous.filter((entry) => !entry.archived)
+    const pluginEntries = previous.filter((entry) => !entry.archived && !isCompanionEntry(entry))
+    const companionEntries = previous.filter((entry) => !entry.archived && isCompanionEntry(entry))
     const archive = previous.find((entry) => entry.archived)
 
     let slot = null
@@ -720,7 +757,7 @@ export function createAccountSettings({
         ? "该站点已绑定其他账号（每个站点最多支持 1 个账号），请先添加一个相同站点后再使用插件供应商"
         : "请先在站点设置保存此站点，再添加为插件供应商")
     }
-    const target = mode === "plugin" ? pluginEntries.find((entry) => entry.provider === slot.id) : archive
+    const target = mode === "plugin" ? previous.find((entry) => !entry.archived && entry.provider === slot.id) : archive
     const targetKey = target?.key || (mode === "plugin" ? `${slot.id}#${id}` : ARCHIVE + id)
     const savedMode = meta(auth, "sub2apiMode")
     const knownCards = knownCardsFor(previous)
@@ -734,7 +771,7 @@ export function createAccountSettings({
     const switching = (savedMode && savedMode !== mode) || pluginEntries.some((entry) => entry.key !== targetKey) ||
       nativeModes.some((kind) => kind !== mode)
     // A scheduled refresh must follow the saved mode and must not recreate a manually removed last card.
-    if (automatic && (switching || !nativeModes.includes(mode))) return null
+    if (automatic && (switching || (!nativeModes.includes(mode) && !companionEntries.length))) return null
     let expectedSource = source?.auth
     // Preview may renew a rotating Sub2API token. Save the renewal only for the
     // current login, even if the user cancels the provider changes.
@@ -822,25 +859,13 @@ export function createAccountSettings({
     if (!slot) delete metadata.sub2apiSlot
     const next = { ...baseAuth, metadata }
     if (mode === "plugin") {
+      delete metadata.sub2apiCompanion
+      delete metadata.sub2apiCompanionGroups
       Object.assign(next, makePluginAuth(next, result.keys, result.selected, email))
     } else {
       // Keep the panel session available for future sync without publishing a provider login.
       next.key = ""
-      for (const field of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes"]) delete metadata[field]
-    }
-
-    // Moving from a shared slot removes only this login. The card is deleted
-    // after its last login migrates, so it never takes another site's routes.
-    const old = now.filter((entry) => entry.key !== targetKey)
-    const cards = [...new Set(old.filter((entry) => !entry.archived).map((entry) => entry.provider))].map((provider) => {
-      const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
-      return { id: provider, name: slotById.get(provider)?.name || provider,
-        action: remains ? "updated" : "deleted", accountOnly: remains, role: "source", account: email }
-    })
-    if (mode === "plugin") {
-      const shares = Object.keys(found.auths).some((key) => key.split("#")[0] === slot.id)
-      cards.push({ id: slot.id, name: slot.name, action: shares ? "updated" : "created",
-        accountOnly: shares, role: "destination", account: email })
+      for (const field of ["apiKeys", "apiKeyId", "apiPlatform", "modelRoutes", "sub2apiCompanion", "sub2apiCompanionGroups"]) delete metadata[field]
     }
 
     const keysWithProtocol = result.keys.map((key) => {
@@ -853,31 +878,122 @@ export function createAccountSettings({
       ? { ...(slot?.nativeDefaults || {}), topUpRate: autoTopUpRate }
       : slot?.nativeDefaults
     const nativeConfig = resolveNativeConfig(globalNativeDefaults, effectiveSlotDefaults)
+    const priorGeminiImageGroups = new Set([
+      ...(knownCards?.geminiImageGroups ?? []),
+      ...companionEntries.flatMap((entry) => {
+        const list = meta(entry.auth, "sub2apiCompanionGroups")
+        return Array.isArray(list) ? list.filter((g) => typeof g === "string" && g) : []
+      }),
+    ])
     let discoveredModels
     if (mode !== "plugin" && keysWithProtocol.length && typeof fetchNativeModels === "function") {
       try {
         discoveredModels = await fetchNativeModels(site, keysWithProtocol, mode, {
-          signal, includeChat: nativeConfig.effective.modelSelection === "all",
+          signal, includeChat: nativeConfig.effective.modelSelection === "all", priorGeminiImageGroups,
         })
       } catch {}
     }
 
+    const detectedGeminiImageGroups = mode !== "plugin" && discoveredModels?.geminiImageGroups instanceof Set
+      ? discoveredModels.geminiImageGroups
+      : new Set()
+    let nativeKeys = keysWithProtocol
+    let companion = null
+    let migratedGroups = null
+    let migratedKeySlugs = null
+    const companionGroupList = []
+    if (mode !== "plugin" && slot && typeof makeGeminiImageCompanionAuth === "function" && detectedGeminiImageGroups.size > 0) {
+      const geminiImageKeys = keysWithProtocol.filter((key) => detectedGeminiImageGroups.has(keyGroupToken(key)))
+      if (geminiImageKeys.length > 0) {
+        const companionKey = `${slot.id}#${id}`
+        const existingSlotEntry = now.find((entry) => entry.key === companionKey)
+        const existingCompanion = existingSlotEntry && isCompanionEntry(existingSlotEntry) ? existingSlotEntry : null
+        const activeGroups = [...new Set(geminiImageKeys.map(keyGroupToken))].sort()
+        const companionAuth = makeGeminiImageCompanionAuth(next, geminiImageKeys, email, {
+          mode,
+          slotId: slot.id,
+          groups: activeGroups,
+          itemsByGroup: discoveredModels?.geminiImageItemsByGroup,
+          priorAuth: existingCompanion?.auth,
+        })
+        if (companionAuth) {
+          nativeKeys = keysWithProtocol.filter((key) => !detectedGeminiImageGroups.has(keyGroupToken(key)))
+          migratedGroups = new Set(activeGroups)
+          migratedKeySlugs = new Set(geminiImageKeys.map((key) => sanitizeKeySlug(key.id)).filter(Boolean))
+          companionGroupList.push(...activeGroups)
+          const changed = !existingSlotEntry || JSON.stringify(found.auths[companionKey]) !== JSON.stringify(companionAuth)
+          const groupNames = [...new Set(geminiImageKeys.map((key) => String(key.groupName ?? "").trim()).filter(Boolean))]
+          const companionLabel = groupNames.length === 1
+            ? `${name} · ${groupNames[0]}（插件）`
+            : `${name} · Gemini 生图（插件）`
+          companion = {
+            key: companionKey,
+            provider: slot.id,
+            name: companionLabel,
+            auth: companionAuth,
+            changed,
+            existed: Boolean(existingSlotEntry),
+            wasCompanion: Boolean(existingCompanion),
+            keys: geminiImageKeys,
+          }
+        }
+      }
+    }
+
+    // Moving from a shared slot removes only this login. The card is deleted
+    // after its last login migrates, so it never takes another site's routes.
+    const old = now.filter((entry) => entry.key !== targetKey && entry.key !== companion?.key)
+    const cards = [...new Set(old.filter((entry) => !entry.archived).map((entry) => entry.provider))].map((provider) => {
+      const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
+      return { id: provider, name: slotById.get(provider)?.name || provider,
+        action: remains ? "updated" : "deleted", accountOnly: remains, role: "source", account: email }
+    })
+    if (mode === "plugin") {
+      const shares = Object.keys(found.auths).some((key) => key.split("#")[0] === slot.id && key !== targetKey)
+      const existsOnSlot = Object.keys(found.auths).some((key) => key.split("#")[0] === slot.id)
+      cards.push({ id: slot.id, name: slot.name, action: existsOnSlot ? "updated" : "created",
+        accountOnly: shares, role: "destination", account: email })
+    } else if (companion) {
+      const shares = Object.keys(found.auths).some((key) => key.split("#")[0] === companion.provider && key !== companion.key)
+      const action = !companion.existed
+        ? (shares ? "updated" : "created")
+        : companion.changed
+          ? "updated"
+          : "unchanged"
+      cards.push({
+        id: companion.provider,
+        name: companion.name,
+        action,
+        accountOnly: shares,
+        role: "destination",
+        account: email,
+        companion: true,
+        keys: companion.keys,
+      })
+    }
+
     const plan = planNativeProviders({
       configDir: dir, site, identity: email.toLowerCase(), name, icon,
-      keys: keysWithProtocol,
+      keys: nativeKeys,
       mode, prune: prune === true, exclusive: true, pluginCards: cards,
       ...lookupOpts, nativeConfig, ...discoveredModels,
+      ...(migratedGroups ? { migratedGroups, migratedKeySlugs } : {}),
     })
+    if (companion) {
+      plan.nativeCards.geminiImageGroups = companionGroupList
+      plan.nativeCards.geminiImagePlugin = companion.provider
+    }
     if (plan.nativeCards && Object.keys(plan.nativeCards).length) {
       next.metadata.nativeCards = plan.nativeCards
     } else {
       delete next.metadata.nativeCards
     }
-    const touched = [...new Set([targetKey, ...old.map((entry) => entry.key)])]
+    const touched = [...new Set([targetKey, ...(companion ? [companion.key] : []), ...old.map((entry) => entry.key)])]
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),
       account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName), saveSession: !source,
       ...(autoTopUpRate ? { autoTopUpRate } : {}),
+      ...(companion ? { companion: { key: companion.key, auth: companion.auth, changed: companion.changed } } : {}),
       touched, snapshot: found.auths, next, targetKey, old,
     }
   }
@@ -908,6 +1024,10 @@ export function createAccountSettings({
       if (entry.targetKey) {
         await put(entry.targetKey, entry.next)
         undo.push(() => put(entry.targetKey, auths[entry.targetKey]))
+      }
+      if (entry.companion?.changed) {
+        await put(entry.companion.key, entry.companion.auth)
+        undo.push(() => put(entry.companion.key, auths[entry.companion.key]))
       }
       const written = applyNativeProviders(dir, entry.plan)
       undo.push(() => restoreNativeProviders(entry.plan, written))
@@ -946,10 +1066,18 @@ export function createAccountSettings({
       const host = new URL(site).host
       try {
         const entry = await prepare({ account: id, mode }, { automatic: true })
-        if (!entry || (!entry.plan.configChanged && !entry.plan.imageSettings)) continue
+        const hasChanges = entry && (
+          entry.plan.configChanged ||
+          Boolean(entry.plan.imageSettings) ||
+          Boolean(entry.companion?.changed) ||
+          entry.old.length > 0
+        )
+        if (!hasChanges) continue
         await apply(entry)
-        const { created, updated } = entry.changes
-        log(`${host} 原生卡 Key 已自动同步，新增 ${created.length} 张，更新 ${updated.length} 张`)
+        const { created, updated, deleted } = entry.changes
+        const parts = [`新增 ${created.length} 张`, `更新 ${updated.length} 张`]
+        if (deleted.length) parts.push(`删除 ${deleted.length} 张`)
+        log(`${host} 原生卡 Key 已自动同步，${parts.join("，")}`)
       } catch {
         log(`${host} 原生卡 Key 自动同步失败，可在站点设置中手动同步查看详情`, "warn")
       }
