@@ -269,3 +269,60 @@ test('browser token auth method pulls all multi-group keys and keeps cached keys
     q.restore();
   }
 });
+
+test('browser token console snippets export valid JSON, clear local login state, and log a reassurance notice', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const appSource = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
+  const snippets = [...appSource.matchAll(/tokenSnippet:\s*"((?:[^"\\]|\\.)*)"/g)]
+    .map((match) => JSON.parse(`"${match[1]}"`));
+  assert.equal(snippets.length, 2, 'expected zh and en tokenSnippet entries in ui/app.js');
+
+  const jwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
+  const runSnippet = (snippet, initialEntries) => {
+    const store = new Map(Object.entries(initialEntries));
+    const logs = { info: [], warn: [] };
+    const ctx = vm.createContext({
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        removeItem: (k) => { store.delete(k); },
+      },
+      console: {
+        info: (...args) => logs.info.push(args.join(' ')),
+        warn: (...args) => logs.warn.push(args.join(' ')),
+      },
+    });
+    const output = vm.runInContext(snippet, ctx);
+    return { output, store, logs };
+  };
+
+  for (const snippet of snippets) {
+    // Signed-in state: returns parseable JSON, clears only auth keys, logs info notice
+    const ok = runSnippet(snippet, {
+      auth_token: jwt,
+      refresh_token: 'rt_demo_123456',
+      token_expires_at: String(Date.now() + 3_600_000),
+      auth_user: JSON.stringify({ id: 1 }),
+      theme: 'dark',
+    });
+    assert.equal(typeof ok.output, 'string');
+    const parsed = parseBrowserTokenInput(ok.output);
+    assert.equal(parsed.accessToken, jwt);
+    assert.equal(parsed.refreshToken, 'rt_demo_123456');
+    assert.equal(ok.store.has('auth_token'), false);
+    assert.equal(ok.store.has('refresh_token'), false);
+    assert.equal(ok.store.has('token_expires_at'), false);
+    assert.equal(ok.store.has('auth_user'), false);
+    assert.equal(ok.store.get('theme'), 'dark');
+    assert.equal(ok.logs.info.length, 1);
+    assert.equal(ok.logs.warn.length, 0);
+
+    // Missing tokens: warns without clearing anything
+    const missing = runSnippet(snippet, { auth_token: jwt, theme: 'dark' });
+    assert.equal(missing.output, undefined);
+    assert.equal(missing.store.get('auth_token'), jwt);
+    assert.equal(missing.store.get('theme'), 'dark');
+    assert.equal(missing.logs.warn.length, 1);
+    assert.equal(missing.logs.info.length, 0);
+  }
+});

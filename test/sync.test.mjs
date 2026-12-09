@@ -580,8 +580,71 @@ test('runPanelSync retains rotated tokens when /groups/available fails after a t
   try {
     const models = await value.provider.models({}, { auth });
     assert.deepEqual(Object.keys(models), ['stable-model']);
-    assert.equal(saves.length, 1);
+    assert.equal(saves.length, 2);
+    // Rotated tokens are persisted immediately on refresh, and preserved in the final key snapshot write.
     assert.equal(saves[0].body.metadata.accessToken, NEW_ACCESS);
     assert.equal(saves[0].body.metadata.refreshToken, NEW_REFRESH);
+    assert.equal(saves[1].body.metadata.accessToken, NEW_ACCESS);
+    assert.equal(saves[1].body.metadata.refreshToken, NEW_REFRESH);
+    assert.deepEqual(saves[1].body.metadata.apiKeys.map((key) => key.id), [11]);
   } finally { q.restore(); }
+});
+
+test('runPanelSync persists rotated refresh token immediately before group enrichment runs', async () => {
+  const events = [];
+  const saves = [];
+  const value = await pluginModule(
+    {
+      magpie: true,
+      client: {
+        auth: {
+          set: async (request) => {
+            events.push('save');
+            saves.push(request);
+          },
+        },
+      },
+    },
+    { icon: 'data:image/png;base64,iVBOR' }
+  );
+  const auth = panelAuth({ key: MODEL_KEY }, {
+    site: `${SITE}/immediate-rotate`,
+    apiKeyId: 11,
+    apiPlatform: 'anthropic',
+    siteName: 'Immediate Site',
+    expiresAt: PAST,
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.endsWith('/api/v1/auth/refresh')) {
+      events.push('refresh');
+      return envelope({ access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600, token_type: 'Bearer' });
+    }
+    if (url.includes('/api/v1/keys?')) {
+      events.push('keys');
+      return keysPage([keyItem({ id: 11, key: MODEL_KEY, group: { id: 1, name: 'G1', platform: 'anthropic' } })]);
+    }
+    if (url.endsWith('/api/v1/groups/available')) {
+      events.push('groups');
+      // Rotated tokens must already be persisted before /groups/available runs.
+      assert.equal(saves.length, 1);
+      assert.equal(saves[0].body.metadata.refreshToken, NEW_REFRESH);
+      return envelope([{ id: 1, name: 'G1', platform: 'anthropic', rate_multiplier: 1.5 }]);
+    }
+    if (url.endsWith('/v1/models')) {
+      events.push('models');
+      return list([{ id: 'stable-model' }]);
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  try {
+    const models = await value.provider.models({}, { auth });
+    assert.deepEqual(Object.keys(models), ['stable-model']);
+    assert.ok(events.indexOf('save') > events.indexOf('refresh'));
+    assert.ok(events.indexOf('save') < events.indexOf('groups'));
+    assert.equal(saves.at(-1).body.metadata.refreshToken, NEW_REFRESH);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

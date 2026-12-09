@@ -443,6 +443,7 @@ async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
   try {
     const groupsResult = await readAvailableGroups(auth, {
       signal: opts.signal,
+      reload: opts.reload,
       async save(updated) {
         latestAuth = updated
         await opts.save?.(updated)
@@ -464,14 +465,22 @@ async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
 }
 
 async function runPanelSync(auth, opts) {
+  let persistedAuth = auth
   let rotated = null, list
+  // Persist single-use refresh-token rotations immediately so concurrent callers
+  // or a mid-sync timeout/restart never leave an already-consumed token on disk.
+  const persistRotation = async (next) => {
+    rotated = next
+    persistedAuth = await saveRotatedCredentials(persistedAuth, next, opts.save)
+  }
   try {
     list = await readKeyList(auth, {
       signal: opts.signal,
-      save: async (updated) => { rotated = updated },
+      reload: opts.reload,
+      save: persistRotation,
     })
   } catch (error) {
-    await saveRotatedCredentials(auth, rotated, opts.save)
+    await saveRotatedCredentials(persistedAuth, rotated, opts.save)
     throw error
   }
   const keys = Array.isArray(list.keys) ? list.keys : []
@@ -479,21 +488,22 @@ async function runPanelSync(auth, opts) {
   if (partial) {
     // Invalid IDs, duplicate IDs, a masked row or any unreadable usable row: the
     // list is not proof of what the account has, so only rotate credentials.
-    const kept = await saveRotatedCredentials(auth, list.auth, opts.save)
+    const kept = await saveRotatedCredentials(persistedAuth, list.auth, opts.save)
     return { keys: savedApiKeys(kept), auth: kept, authoritative: false }
   }
-  const enriched = await enrichKeysWithGroupRates(list.auth ?? auth, keys, {
+  const enriched = await enrichKeysWithGroupRates(list.auth ?? persistedAuth, keys, {
     signal: opts.signal,
     enrichGroups: opts.enrichGroups,
-    save: async (updated) => { rotated = updated },
+    reload: opts.reload,
+    save: persistRotation,
   })
   const usable = enriched.keys.filter((key) => key.usable)
-  const selected = selectSyncedKey(usable, auth)
+  const selected = selectSyncedKey(usable, persistedAuth)
   const effective = cappedKeys(usable, selected?.id)
-  const invalidateRoutes = routeKeySignature(savedApiKeys(auth)) !== routeKeySignature(effective)
-  const updated = syncedAuth(enriched.auth ?? rotated ?? list.auth ?? auth, effective, selected, invalidateRoutes)
+  const invalidateRoutes = routeKeySignature(savedApiKeys(persistedAuth)) !== routeKeySignature(effective)
+  const updated = syncedAuth(enriched.auth ?? rotated ?? list.auth ?? persistedAuth, effective, selected, invalidateRoutes)
   if (invalidateRoutes) routeCache.delete(accountFingerprint(auth))
-  if (authSyncChanged(auth, updated)) {
+  if (authSyncChanged(persistedAuth, updated)) {
     try { await opts.save?.(updated) } catch {}
   }
   // The native copy can use the whole verified list. The plugin model cache stays capped.
@@ -1477,7 +1487,7 @@ const PROMPT_BY_KEY = Object.fromEntries(PROMPTS.map((prompt) => [prompt.key, pr
 
 const TOKEN_PROMPT = {
   type: "password", key: "token",
-  message: "浏览器登录令牌 JSON（在网页登录后，F12 控制台运行 JSON.stringify({auth_token:localStorage.getItem('auth_token'),refresh_token:localStorage.getItem('refresh_token')}) 复制输出结果，前后带单引号也可直接粘贴）",
+  message: "浏览器登录令牌 JSON（在网页登录后，F12 控制台运行 (()=>{const a=localStorage.getItem('auth_token'),r=localStorage.getItem('refresh_token');if(!a||!r){console.warn('未找到登录令牌，请先登录站点后再运行');return}const s=JSON.stringify({auth_token:a,refresh_token:r});['auth_token','refresh_token','token_expires_at','auth_user'].forEach(k=>localStorage.removeItem(k));console.info('已清除当前浏览器的本地登录态，避免与 Magpie 共用一次性 Refresh Token 导致会话过期。这不会撤销刚导出的令牌，也不影响 Magpie 使用；后续如需在网页使用，重新登录即可创建独立会话。');return s})() 并复制输出结果，前后带单引号也可直接粘贴）",
   placeholder: '{"auth_token":"...","refresh_token":"..."}',
   validate(value) {
     try { parseBrowserTokenInput(value); return undefined } catch { return "请粘贴同时包含 auth_token 和 refresh_token 的 JSON（不支持仅输入单个 auth_token）" }
@@ -1764,7 +1774,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
       async usage(getAuth, _provider, { signal } = {}) {
         const auth = await getAuth()
         if (isGeminiImageCompanion(auth)) return keyUsageOnce(auth, { signal })
-        return usageOnce(auth, { signal, save: persistAuth })
+        return usageOnce(auth, { signal, save: persistAuth, reload: getAuth })
       },
 
       async checkin(getAuth, _provider, { signal } = {}) {
@@ -1772,7 +1782,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
         if (isGeminiImageCompanion(auth)) {
           return { outcome: "ineligible", message: "每日签到由主账号会话统一管理。" }
         }
-        return checkinOnce(auth, { signal, save: persistAuth })
+        return checkinOnce(auth, { signal, save: persistAuth, reload: getAuth })
       },
     },
 

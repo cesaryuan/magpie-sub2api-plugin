@@ -2036,3 +2036,122 @@ test("createNativeSettings classifies TimeoutError, AbortError, and filesystem e
   assert.equal(eacces.status, 400)
   assert.equal(eacces.body.error, "无法读取或写入供应商配置，请检查 Magpie 配置目录的权限")
 })
+
+test("concurrent balances and key sync on an expired browser-token account share one single-use refresh and persist cleanly", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const { readKeyList, usageOnce } = await import("../internal.mjs")
+  const { configDir } = fixture(t)
+  const site = "https://single-use-rt.example.test"
+  const email = "alice@example.test"
+  const acctId = createHash("sha256").update(JSON.stringify([site, email])).digest("hex").slice(0, 24)
+  const authKey = `native-sub2api-session#${acctId}`
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const writeAuth = (obj) => fs.writeFileSync(authFile, JSON.stringify(obj))
+  const readAuth = () => JSON.parse(fs.readFileSync(authFile, "utf8"))
+  writeAuth({
+    [authKey]: {
+      type: "api",
+      key: "",
+      metadata: {
+        site,
+        loginEmail: email,
+        sub2apiMode: "group",
+        sub2apiSlot: "sub2api-single",
+        accessToken: "at-expired",
+        refreshToken: "rt-once-1",
+        expiresAt: Date.now() - 60_000,
+      },
+    },
+  })
+
+  let validRefresh = "rt-once-1"
+  let refreshCalls = 0
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (url === `${site}/api/v1/auth/refresh`) {
+      refreshCalls += 1
+      const body = JSON.parse(init.body)
+      await new Promise((r) => setTimeout(r, 20))
+      if (body.refresh_token !== validRefresh) {
+        return new Response(JSON.stringify({ code: 401, reason: "REFRESH_TOKEN_INVALID", message: "invalid refresh token" }), {
+          status: 401, headers: { "content-type": "application/json" },
+        })
+      }
+      validRefresh = "rt-once-2"
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { access_token: "at-fresh-2", refresh_token: "rt-once-2", expires_in: 3600, token_type: "Bearer" },
+      }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    if (url === `${site}/api/v1/auth/me`) {
+      if (init.headers?.authorization !== "Bearer at-fresh-2") {
+        return new Response(JSON.stringify({ code: "TOKEN_EXPIRED" }), { status: 401, headers: { "content-type": "application/json" } })
+      }
+      return new Response(JSON.stringify({ code: 0, data: { id: 1, email, balance: 42.5 } }), {
+        status: 200, headers: { "content-type": "application/json" },
+      })
+    }
+    if (url.startsWith(`${site}/api/v1/keys`)) {
+      if (init.headers?.authorization !== "Bearer at-fresh-2") {
+        return new Response(JSON.stringify({ code: "TOKEN_EXPIRED" }), { status: 401, headers: { "content-type": "application/json" } })
+      }
+      return new Response(JSON.stringify({
+        code: 0,
+        data: {
+          items: [{ id: 10, key: "sk-10", name: "k", status: "active", quota: 0, quota_used: 0, group_id: 1, group: { id: 1, name: "G1", platform: "openai" } }],
+          total: 1, page: 1, page_size: 100, pages: 1,
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return originalFetch(input, init)
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const all = readAuth()
+            all[id] = body
+            writeAuth(all)
+          },
+          async remove({ path: { id } }) {
+            const all = readAuth()
+            delete all[id]
+            writeAuth(all)
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-single", name: "Single", site }],
+    readUsage: (auth, opts) => usageOnce(auth, opts),
+    async readKeys(auth, opts) {
+      const list = await readKeyList(auth, opts)
+      return { auth: list.auth, keys: list.keys.filter((k) => k.usable) }
+    },
+    credentialsChanged(a, b) {
+      return ["accessToken", "refreshToken", "expiresAt"].some((f) => a?.metadata?.[f] !== b?.metadata?.[f])
+    },
+    credentialUpdate(a, b) {
+      return { ...a, metadata: { ...a.metadata, accessToken: b.metadata.accessToken, refreshToken: b.metadata.refreshToken, expiresAt: b.metadata.expiresAt } }
+    },
+    nativeProtocol() { return "responses" },
+    extractRawEmail(auth) { return auth.metadata.loginEmail },
+    formatAccountLabel(em, s) { return `${em} · ${s}` },
+  })
+
+  const [balRes, plan] = await Promise.all([
+    settings.balances({ account: acctId, force: true }),
+    settings.prepare({ account: acctId, mode: "group" }),
+  ])
+
+  assert.equal(refreshCalls, 1)
+  assert.equal(balRes.balances[acctId]?.balance, "$42.50")
+  assert.equal(plan.account, acctId)
+  const stored = readAuth()[authKey]
+  assert.equal(stored.metadata.accessToken, "at-fresh-2")
+  assert.equal(stored.metadata.refreshToken, "rt-once-2")
+})

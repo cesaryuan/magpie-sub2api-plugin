@@ -506,9 +506,78 @@ function explicitlyInvalidRefresh(error) {
   if (['captcha', 'two_factor', 'rate_limit', 'disabled', 'forbidden', 'server_error'].includes(error.reason)) return false;
   return error.status === 401 || error.reason === 'credentials';
 }
+const REFRESH_CACHE_TTL = 60_000;
+const REFRESH_CACHE_LIMIT = 64;
+const refreshStateByFetch = new WeakMap();
+function refreshStateFor(fetchImpl) {
+  const key = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
+  if (typeof key !== 'function') return null;
+  let state = refreshStateByFetch.get(key);
+  if (!state) {
+    state = { flights: new Map(), recent: new Map() };
+    refreshStateByFetch.set(key, state);
+  }
+  return state;
+}
+function awaitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new ApiError('aborted', 'The request was cancelled.', { reason: 'aborted' }));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new ApiError('aborted', 'The request was cancelled.', { reason: 'aborted' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+function rememberRotatedTokens(state, flightKey, tokens) {
+  if (!state || !tokens) return;
+  state.recent.delete(flightKey);
+  state.recent.set(flightKey, { tokens, at: Date.now() });
+  while (state.recent.size > REFRESH_CACHE_LIMIT) {
+    state.recent.delete(state.recent.keys().next().value);
+  }
+}
+function readRotatedTokens(state, flightKey) {
+  if (!state) return null;
+  const entry = state.recent.get(flightKey);
+  if (!entry) return null;
+  const now = Date.now();
+  if (now - entry.at >= REFRESH_CACHE_TTL || (entry.tokens.expiresAt !== undefined && entry.tokens.expiresAt <= now)) {
+    state.recent.delete(flightKey);
+    return null;
+  }
+  return entry.tokens;
+}
 async function refreshTokens(site, refreshToken, opts) {
-  const data = await request(site, REFRESH_PATH, { fetchImpl: opts.fetchImpl, signal: opts.signal, timeoutMs: opts.timeoutMs, method: 'POST', body: { refresh_token: refreshToken } });
-  return parseTokenData(data);
+  if (opts?.signal?.aborted) throw new ApiError('aborted', 'The request was cancelled.', { reason: 'aborted' });
+  const state = refreshStateFor(opts?.fetchImpl);
+  const flightKey = `${site}\n${refreshToken}`;
+  const cached = readRotatedTokens(state, flightKey);
+  if (cached) return cached;
+  const existing = state?.flights.get(flightKey);
+  if (existing) return awaitWithSignal(existing, opts?.signal);
+  // Keep an in-flight rotation decoupled from a single waiter's abort signal so
+  // concurrent callers share one single-use refresh and never lose rotated tokens.
+  const flight = (async () => {
+    const data = await request(site, REFRESH_PATH, { fetchImpl: opts?.fetchImpl, timeoutMs: opts?.timeoutMs, method: 'POST', body: { refresh_token: refreshToken } });
+    const tokens = parseTokenData(data);
+    if (nonEmpty(tokens.refreshToken) && tokens.refreshToken !== refreshToken) {
+      rememberRotatedTokens(state, flightKey, tokens);
+    }
+    return tokens;
+  })();
+  if (state) {
+    state.flights.set(flightKey, flight);
+    const cleanup = () => {
+      if (state.flights.get(flightKey) === flight) state.flights.delete(flightKey);
+    };
+    flight.then(cleanup, cleanup);
+  } else {
+    flight.catch(() => {});
+  }
+  return awaitWithSignal(flight, opts?.signal);
 }
 async function loginInto(auth, creds, site, opts) {
   const record = await login(site, creds.email, creds.password, opts), metadata = record.metadata;
@@ -518,23 +587,67 @@ async function loginInto(auth, creds, site, opts) {
   if (metadata.username !== undefined) updates.username = metadata.username;
   return mergeAuth(auth, updates);
 }
+function applyTokens(auth, tokens) {
+  return mergeAuth(auth, { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt, ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}) });
+}
+async function reloadFreshAuth(site, opts) {
+  if (typeof opts?.reload !== 'function') return null;
+  let reloaded;
+  try { reloaded = await opts.reload(); } catch { return null; }
+  if (!isObject(reloaded)) return null;
+  const freshCreds = credentials(reloaded);
+  if (!nonEmpty(freshCreds.site)) return null;
+  try { if (normalizeSite(freshCreds.site) !== site) return null; } catch { return null; }
+  return reloaded;
+}
+function hasUsableFreshSession(freshCreds, prevCreds, force, now) {
+  if (!usableToken(freshCreds, now)) return false;
+  if (!force) return true;
+  return nonEmpty(freshCreds.accessToken) && freshCreds.accessToken !== prevCreds.accessToken;
+}
 async function renewSession(auth, opts, force) {
   const creds = credentials(auth);
   if (!force && usableToken(creds, Date.now())) return auth;
   const site = normalizeSite(creds.site);
-  if (nonEmpty(creds.refreshToken)) {
+  let activeAuth = auth, activeCreds = creds;
+  const preFresh = await reloadFreshAuth(site, opts);
+  if (preFresh) {
+    const preCreds = credentials(preFresh);
+    if (hasUsableFreshSession(preCreds, activeCreds, force, Date.now())) return preFresh;
+    if (nonEmpty(preCreds.refreshToken) && preCreds.refreshToken !== activeCreds.refreshToken) {
+      activeAuth = preFresh;
+      activeCreds = preCreds;
+    }
+  }
+  if (nonEmpty(activeCreds.refreshToken)) {
     try {
-      const tokens = await refreshTokens(site, creds.refreshToken, opts);
-      return mergeAuth(auth, { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt, ...(tokens.refreshToken !== undefined ? { refreshToken: tokens.refreshToken } : {}) });
+      const tokens = await refreshTokens(site, activeCreds.refreshToken, opts);
+      return applyTokens(activeAuth, tokens);
     } catch (error) {
       if (explicitlyInvalidRefresh(error)) {
-        if (nonEmpty(creds.email) && typeof creds.password === 'string' && creds.password.length > 0) return loginInto(auth, creds, site, opts);
+        const postFresh = await reloadFreshAuth(site, opts);
+        if (postFresh) {
+          const postCreds = credentials(postFresh);
+          if (hasUsableFreshSession(postCreds, activeCreds, true, Date.now())) return postFresh;
+          if (nonEmpty(postCreds.refreshToken) && postCreds.refreshToken !== activeCreds.refreshToken) {
+            try {
+              const tokens = await refreshTokens(site, postCreds.refreshToken, opts);
+              return applyTokens(postFresh, tokens);
+            } catch (retryError) {
+              if (!explicitlyInvalidRefresh(retryError)) throw authFailure(retryError);
+              activeAuth = postFresh;
+              activeCreds = postCreds;
+              error = retryError;
+            }
+          }
+        }
+        if (nonEmpty(activeCreds.email) && typeof activeCreds.password === 'string' && activeCreds.password.length > 0) return loginInto(activeAuth, activeCreds, site, opts);
         throw new ApiError('session_expired', 'Sign-in is required.', { status: error.status, reason: 'refresh_invalid' });
       }
       throw authFailure(error);
     }
   }
-  if (nonEmpty(creds.email) && typeof creds.password === 'string' && creds.password.length > 0) return loginInto(auth, creds, site, opts);
+  if (nonEmpty(activeCreds.email) && typeof activeCreds.password === 'string' && activeCreds.password.length > 0) return loginInto(activeAuth, activeCreds, site, opts);
   throw new ApiError('session_expired', 'Sign-in is required.', { reason: 'no_credentials' });
 }
 async function persist(save, auth) {

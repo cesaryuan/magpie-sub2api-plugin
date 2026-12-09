@@ -104,8 +104,9 @@ magpie plugin add github:gufeng0/sub2api-magpie-plugin
 1. 在浏览器打开该 Sub2API 站点并正常登录。
 2. 按 `F12` 打开开发者工具 → **Console（控制台）**，运行下面命令复制包含访问令牌与刷新令牌的 JSON（支持自动续期与同步新增 Key）：
    ```js
-   JSON.stringify({ auth_token: localStorage.getItem('auth_token'), refresh_token: localStorage.getItem('refresh_token') })
+   (()=>{const a=localStorage.getItem('auth_token'),r=localStorage.getItem('refresh_token');if(!a||!r){console.warn('未找到登录令牌，请先登录站点后再运行');return}const s=JSON.stringify({auth_token:a,refresh_token:r});['auth_token','refresh_token','token_expires_at','auth_user'].forEach(k=>localStorage.removeItem(k));console.info('已清除当前浏览器的本地登录态，避免与 Magpie 共用一次性 Refresh Token 导致会话过期。这不会撤销刚导出的令牌，也不影响 Magpie 使用；后续如需在网页使用，重新登录即可创建独立会话。');return s})()
    ```
+   > 说明：Sub2API 的 `refresh_token` 为一次性轮转机制。该命令在输出后仅清除当前浏览器的本地 `localStorage` 登录态（不调用退出接口，不会撤销导出的令牌），可避免浏览器后续刷新页面时把 Magpie 持有的 `refresh_token` 消耗掉；需要继续在网页使用时重新登录即可创建独立会话。
 3. 回到 Magpie 粘贴到「浏览器登录令牌」输入框（支持上述 JSON 或包含 `auth_token` 与 `refresh_token` 的完整登录响应 JSON）。
 
 登录后在 Magpie 供应商列表选择 **Sub2API**。模型来自账户中所有可用 Key 的站点分组，在代理中使用 `sub2api/<站点返回的模型 ID>`。同 ID 跨分组时使用带 `g<分组>[:k<Key编号>]/` 前缀的模型 ID（同时兼容旧的 `@sub2api:` 后缀），并为显示名称追加分组标签；单分组模型名称不变。再次登录可添加另一个站点或账户；每个账户独立使用自己的密钥和模型目录。

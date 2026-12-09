@@ -1353,3 +1353,81 @@ test('parsePaymentRechargeRate returns payment_disabled before reading multiplie
   assert.equal(q.calls[2].url.endsWith('/api/v1/payment/config'), true);
   assert.equal(q.calls[2].init?.headers?.authorization, undefined);
 });
+
+test('concurrent refresh calls share one single-use /auth/refresh and late stale callers reuse rotated tokens', async () => {
+  const auth = nestedAuth({ password: undefined, expiresAt: PAST });
+  let refreshCount = 0;
+  let releaseRefresh;
+  const refreshGate = new Promise((resolve) => { releaseRefresh = resolve; });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/api/v1/auth/refresh')) {
+      refreshCount += 1;
+      const body = JSON.parse(init.body);
+      assert.equal(body.refresh_token, REFRESH);
+      await refreshGate;
+      if (refreshCount > 1) {
+        return rejection(401, { code: 401, reason: 'REFRESH_TOKEN_INVALID', message: 'invalid refresh token' });
+      }
+      return envelope({ access_token: NEW_TOKEN, refresh_token: NEW_REFRESH, expires_in: 3600, token_type: 'Bearer' });
+    }
+    if (String(url).endsWith('/api/v1/auth/me')) {
+      assert.equal(init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+      return envelope({ id: 1, email: EMAIL, balance: 12.5 });
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+
+  const p1 = usageOnce(auth, { fetchImpl });
+  const p2 = ensureSession(auth, { fetchImpl });
+  releaseRefresh();
+  const [usage, session] = await Promise.all([p1, p2]);
+  assert.equal(usage.balance, '$12.50');
+  assert.equal(session.metadata.accessToken, NEW_TOKEN);
+  assert.equal(session.metadata.refreshToken, NEW_REFRESH);
+  assert.equal(refreshCount, 1);
+
+  // A third caller that still holds the stale pre-rotation auth shortly afterward
+  // must reuse the rotated pair instead of double-spending the consumed refresh token.
+  const late = await ensureSession(auth, { fetchImpl });
+  assert.equal(late.metadata.accessToken, NEW_TOKEN);
+  assert.equal(late.metadata.refreshToken, NEW_REFRESH);
+  assert.equal(refreshCount, 1);
+});
+
+test('renewSession recovers via reload both before refresh and after REFRESH_TOKEN_INVALID race', async () => {
+  // Case 1: Disk already has a fresh token rotated by another process -> no /auth/refresh call at all.
+  const stale = nestedAuth({ password: undefined, expiresAt: PAST });
+  const diskFresh = nestedAuth({
+    password: undefined,
+    accessToken: NEW_TOKEN,
+    refreshToken: NEW_REFRESH,
+    expiresAt: Date.now() + 3_600_000,
+  });
+  const q1 = queue(envelope({ id: 1, email: EMAIL, balance: 7.25 }));
+  const u1 = await usageOnce(stale, { fetchImpl: q1.fetchImpl, reload: () => diskFresh });
+  assert.equal(u1.balance, '$7.25');
+  assert.equal(q1.calls.length, 1);
+  assert.ok(q1.calls[0].url.endsWith('/api/v1/auth/me'));
+  assert.equal(q1.calls[0].init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+
+  // Case 2: Another process finishes rotating while our /auth/refresh is in flight and returns 401.
+  let disk = stale;
+  const q2 = queue(
+    rejection(401, { code: 401, reason: 'REFRESH_TOKEN_INVALID', message: 'invalid refresh token' }),
+    envelope({ id: 1, email: EMAIL, balance: 9.5 })
+  );
+  let reloadCalls = 0;
+  const u2 = await usageOnce(stale, {
+    fetchImpl: q2.fetchImpl,
+    reload: () => {
+      reloadCalls += 1;
+      if (reloadCalls >= 2) disk = diskFresh;
+      return disk;
+    },
+  });
+  assert.equal(u2.balance, '$9.50');
+  assert.equal(q2.calls.length, 2);
+  assert.ok(q2.calls[0].url.endsWith('/api/v1/auth/refresh'));
+  assert.ok(q2.calls[1].url.endsWith('/api/v1/auth/me'));
+  assert.equal(q2.calls[1].init.headers.authorization, `Bearer ${NEW_TOKEN}`);
+});

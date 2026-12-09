@@ -320,6 +320,47 @@ export function createAccountSettings({
     }
   }
 
+  /** Reload the latest persisted credentials for one entry and save only non-divergent rotations. */
+  function sessionIo(source, onUpdated) {
+    let known = source?.auth
+    return {
+      reload() {
+        if (!source) return null
+        const latest = state().auths[source.key]
+        if (!latest) return null
+        if (typeof credentialsChanged === "function" && typeof credentialUpdate === "function" &&
+            known && credentialsChanged(known, latest)) {
+          const rotatedOnly = credentialUpdate(known, latest)
+          if (JSON.stringify(rotatedOnly) === JSON.stringify(latest)) {
+            known = latest
+            onUpdated?.(latest)
+          }
+        }
+        return latest
+      },
+      async save(updated) {
+        if (typeof credentialsChanged !== "function" || typeof credentialUpdate !== "function") return
+        if (!source || !known || !credentialsChanged(known, updated)) return
+        const latest = state().auths[source.key]
+        if (!latest) return
+        if (!credentialsChanged(latest, updated)) {
+          const rotatedOnly = credentialUpdate(known, latest)
+          if (JSON.stringify(rotatedOnly) === JSON.stringify(latest)) {
+            known = latest
+            onUpdated?.(latest)
+          }
+          return
+        }
+        if (!credentialsChanged(known, latest)) {
+          const next = credentialUpdate(latest, updated)
+          await put(source.key, next)
+          known = next
+          onUpdated?.(next)
+        }
+      },
+    }
+  }
+
   /** Fetch and cache one account's wallet balance, deduplicating concurrent reads and saving rotated tokens. */
   async function readAccountBalance(id, account, { force = false, signal } = {}) {
     const cached = balanceCache.get(id)
@@ -333,19 +374,13 @@ export function createAccountSettings({
       if (typeof readUsage !== "function") {
         return { error: "余额查询不可用", fetchedAt: Date.now() }
       }
+      const io = sessionIo(source)
       let res
       try {
         res = await readUsage(source.auth, {
           signal,
-          async save(updated) {
-            if (typeof credentialsChanged !== "function" || typeof credentialUpdate !== "function") return
-            if (!source || !credentialsChanged(source.auth, updated)) return
-            const latest = state().auths[source.key]
-            if (latest && !credentialsChanged(source.auth, latest)) {
-              const next = credentialUpdate(latest, updated)
-              await put(source.key, next)
-            }
-          },
+          reload: io.reload,
+          save: io.save,
         })
       } catch (err) {
         res = { error: err?.message || "余额查询失败" }
@@ -437,17 +472,11 @@ export function createAccountSettings({
     const signal = AbortSignal.timeout(clampedTimeout)
     if (account?.entries?.length) {
       const source = primaryEntry(account.entries)
+      const io = sessionIo(source)
       return await readRechargeRate(source.auth, {
         signal,
-        async save(updated) {
-          if (typeof credentialsChanged !== "function" || typeof credentialUpdate !== "function") return
-          if (!source || !credentialsChanged(source.auth, updated)) return
-          const latest = state().auths[source.key]
-          if (latest && !credentialsChanged(source.auth, latest)) {
-            const next = credentialUpdate(latest, updated)
-            await put(source.key, next)
-          }
-        },
+        reload: io.reload,
+        save: io.save,
       })
     }
     return await readRechargeRate(site, { signal })
@@ -773,20 +802,13 @@ export function createAccountSettings({
     // A scheduled refresh must follow the saved mode and must not recreate a manually removed last card.
     if (automatic && (switching || (!nativeModes.includes(mode) && !companionEntries.length))) return null
     let expectedSource = source?.auth
+    const io = sessionIo(source, (next) => { expectedSource = next })
     // Preview may renew a rotating Sub2API token. Save the renewal only for the
     // current login, even if the user cancels the provider changes.
     const result = await readKeys(auth, {
       signal,
-      /** Rotate only the session that was used to prepare this preview. */
-      async save(updated) {
-        if (!source || !credentialsChanged(auth, updated)) return
-        const latest = state().auths[source.key]
-        if (latest && !credentialsChanged(auth, latest)) {
-          const next = credentialUpdate(latest, updated)
-          await put(source.key, next)
-          expectedSource = next
-        }
-      },
+      reload: io.reload,
+      save: io.save,
     })
     found = state()
     const now = found.accounts.get(id)?.entries ?? []
