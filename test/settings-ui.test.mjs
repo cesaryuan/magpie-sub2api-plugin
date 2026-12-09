@@ -986,3 +986,90 @@ test('connectToService retries transient 403s on service origin and closing conf
   await dom.flushAsync();
   assert.equal(applyCalls, 0);
 });
+
+test('clicking expired session badge opens inline credential editor and updates credentials via /api/reauth', async () => {
+  let reauthPayloads = [];
+  let reauthed = false;
+  const dom = bootUiDom({
+    isServiceOrigin: true,
+    initialHash: '#key=' + 'c'.repeat(64),
+    initialOptions: {
+      nativeSyncSession: { key: 'c'.repeat(64), expires: Date.now() + 60_000 },
+      sites: [{ id: 'demo', site: 'https://demo.example.test' }],
+    },
+    fetchImpl: async (url, init = {}) => {
+      const target = String(url);
+      if (target.endsWith('/api/accounts')) {
+        return Response.json({
+          accounts: [
+            {
+              id: 'acc-exp',
+              slotId: 'sub2api-demo',
+              label: 'alice@example.test · https://demo.example.test',
+              site: 'https://demo.example.test',
+              email: 'alice@example.test',
+              authMethod: 'token',
+              mode: 'group',
+              modes: ['group'],
+              balance: reauthed
+                ? { balance: '$18.00', amount: 18, fetchedAt: Date.now() }
+                : { error: 'Sign-in is required.', signIn: 'expired', fetchedAt: Date.now() },
+            },
+          ],
+          sites: [],
+        });
+      }
+      if (target.endsWith('/api/reauth')) {
+        reauthPayloads.push(JSON.parse(init.body));
+        reauthed = true;
+        return Response.json({ ok: true, account: 'acc-exp', authMethod: 'token' });
+      }
+      if (target.endsWith('/api/balances')) {
+        return Response.json({
+          balances: {
+            'acc-exp': reauthed
+              ? { balance: '$18.00', amount: 18, fetchedAt: Date.now() }
+              : { error: 'Sign-in is required.', signIn: 'expired', fetchedAt: Date.now() },
+          },
+        });
+      }
+      return Response.json({});
+    },
+  });
+  await dom.flushAsync();
+
+  // Collapsed site row displays "会话过期" badge
+  const expiredBtn = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('balance-pill') && el.className?.includes('is-warn'))[0];
+  assert.ok(expiredBtn, 'expected expired balance badge on collapsed site row');
+  assert.equal(expiredBtn.textContent, '会话过期');
+
+  // Clicking "会话过期" expands the site row and opens the reauth credential drawer on browser-token tab
+  expiredBtn.click();
+  const reauthDrawer = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('signin-drawer') && el.className?.includes('is-reauth'))[0];
+  assert.ok(reauthDrawer, 'expected inline reauth drawer to open after clicking expired badge');
+
+  const tokenInput = dom.findAll(reauthDrawer, (el) => el.tagName === 'INPUT')[0];
+  const submitBtn = dom.findAll(reauthDrawer, (el) => el.tagName === 'BUTTON' && el.className?.includes('btn-primary'))[0];
+  assert.ok(tokenInput && submitBtn);
+  assert.equal(submitBtn.textContent, '更新凭证');
+  assert.equal(submitBtn.disabled, true);
+
+  const pair = JSON.stringify({ auth_token: 'at-new-1', refresh_token: 'rt-new-1' });
+  tokenInput.value = pair;
+  tokenInput.dispatchEvent('input');
+  assert.equal(submitBtn.disabled, false);
+
+  submitBtn.click();
+  await dom.flushAsync();
+
+  assert.equal(reauthPayloads.length, 1);
+  assert.deepEqual(reauthPayloads[0], { account: 'acc-exp', method: 'token', token: pair });
+  assert.equal(
+    dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('signin-drawer') && el.className?.includes('is-reauth')).length,
+    0,
+    'reauth drawer should close after successful update',
+  );
+  const refreshedBadge = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('balance-pill') && el.className?.includes('is-ok'))[0];
+  assert.ok(refreshedBadge, 'balance badge should update to healthy balance after reauth');
+  assert.equal(refreshedBadge.textContent, '$18.00');
+});

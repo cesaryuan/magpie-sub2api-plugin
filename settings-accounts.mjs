@@ -297,9 +297,12 @@ export function createAccountSettings({
       }
       const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
       const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
+      const authMethod = typeof meta(session.auth, "password") === "string" && meta(session.auth, "password").length > 0
+        ? "password"
+        : "token"
       const cachedBalance = balanceCache.get(id)
       return {
-        id, site, email, slotId: assignedSlot?.id || "", modes, nativeIds,
+        id, site, email, slotId: assignedSlot?.id || "", modes, nativeIds, authMethod,
         mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
         label: formatAccountLabel(email, site, acctSiteName),
         ...(acctSiteName ? { siteName: acctSiteName } : {}),
@@ -1079,6 +1082,77 @@ export function createAccountSettings({
     return task
   }
 
+  /** Replace expired panel credentials for an existing account without modifying its provider cards. */
+  async function reauth({ account: selected, method, email: enteredEmail, password, token } = {}) {
+    if (typeof selected !== "string" || !selected) {
+      throw new Error("请选择要更新凭据的账号")
+    }
+    if (method !== "password" && method !== "token") {
+      throw new Error("请选择 Sub2API 登录方式")
+    }
+    const found = state()
+    const current = found.accounts.get(selected)
+    if (!current?.entries?.length) {
+      throw new Error("该账号已退出，请刷新后重试")
+    }
+    const site = current.site
+    const signal = AbortSignal.timeout(20_000)
+    const freshAuth = method === "password"
+      ? await login(site, enteredEmail?.trim() || current.email, password, { signal })
+      : await loginWithToken(site, token, { signal })
+    const authedEmail = extractRawEmail(freshAuth, site)
+    if (!authedEmail) throw new Error("无法识别站点账号")
+    if (accountId(site, authedEmail) !== selected) {
+      throw new Error(`输入的凭据属于其他账号（${authedEmail}），请使用原账号重新登录或先删除当前账号`)
+    }
+
+    const freshMeta = freshAuth?.metadata && typeof freshAuth.metadata === "object" ? freshAuth.metadata : freshAuth
+    const commit = async () => {
+      const latest = state()
+      const live = latest.accounts.get(selected)
+      if (!live?.entries?.length) {
+        throw new Error("该账号已退出，请刷新后重试")
+      }
+      const targets = live.entries.filter((entry) => !isCompanionEntry(entry))
+      if (!targets.length) {
+        throw new Error("该账号当前无可更新的登录会话，请重新登录")
+      }
+      const undo = []
+      try {
+        for (const entry of targets) {
+          const prev = latest.auths[entry.key]
+          if (!prev || typeof prev !== "object") continue
+          const next = { ...prev }
+          const nested = prev.metadata && typeof prev.metadata === "object" && !Array.isArray(prev.metadata)
+          const target = nested ? { ...prev.metadata } : next
+          if (nested) next.metadata = target
+          for (const field of ["accessToken", "refreshToken", "expiresAt"]) {
+            if (freshMeta[field] === undefined) delete target[field]
+            else target[field] = freshMeta[field]
+          }
+          if (method === "password") target.password = freshMeta.password
+          else delete target.password
+          if (typeof freshMeta.username === "string" && freshMeta.username) {
+            target.username = freshMeta.username
+          }
+          await put(entry.key, next)
+          undo.push(() => put(entry.key, prev))
+        }
+      } catch (error) {
+        for (const revert of undo.reverse()) {
+          try { await revert() } catch {}
+        }
+        throw error
+      }
+      balanceCache.delete(selected)
+      return { ok: true, account: selected, authMethod: method }
+    }
+
+    const task = applyQueue.then(commit)
+    applyQueue = task.catch(() => {})
+    return await task
+  }
+
   /** Refresh previously generated native cards via the same authoritative snapshot and save as manual sync. */
   async function refreshNativeCards(log) {
     for (const [id, { site, entries }] of state().accounts) {
@@ -1106,5 +1180,5 @@ export function createAccountSettings({
     }
   }
 
-  return { list, siteMetaList: fetchSiteMetaList, balances, siteRechargeRate, prepare, apply, refreshNativeCards }
+  return { list, siteMetaList: fetchSiteMetaList, balances, siteRechargeRate, prepare, apply, reauth, refreshNativeCards }
 }

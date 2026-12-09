@@ -2155,3 +2155,154 @@ test("concurrent balances and key sync on an expired browser-token account share
   assert.equal(stored.metadata.accessToken, "at-fresh-2")
   assert.equal(stored.metadata.refreshToken, "rt-once-2")
 })
+
+test("reauth updates expired credentials via /api/reauth without altering native cards and rejects mismatched accounts", async (t) => {
+  const { createHash } = await import("node:crypto")
+  const { Readable } = await import("node:stream")
+  const { configDir, file } = fixture(t)
+  const site = "https://reauth-site.example.test"
+  const email = "alice@example.test"
+  const acctId = createHash("sha256").update(JSON.stringify([site, email])).digest("hex").slice(0, 24)
+  const authKey = `native-sub2api-session#${acctId}`
+  const authFile = path.join(configDir, "plugin-auth.json")
+  const writeAuth = (obj) => fs.writeFileSync(authFile, JSON.stringify(obj))
+  const readAuth = () => JSON.parse(fs.readFileSync(authFile, "utf8"))
+  writeAuth({
+    [authKey]: {
+      type: "api",
+      key: "",
+      metadata: {
+        site,
+        loginEmail: email,
+        sub2apiMode: "group",
+        sub2apiSlot: "sub2api-reauth",
+        nativeCards: { groups: { "group:1": "sub2api-reauth-1" } },
+        accessToken: "at-dead",
+        refreshToken: "rt-dead",
+        expiresAt: Date.now() - 60_000,
+      },
+    },
+  })
+  const initialProviders = JSON.stringify({ providers: [{ id: "sub2api-reauth-1", name: "Reauth · G1", api: `${site}/v1`, keys: ["sk-existing"] }] })
+  fs.writeFileSync(file, initialProviders)
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (input, init = {}) => {
+    const url = input instanceof Request ? input.url : String(input)
+    if (url === `${site}/api/v1/auth/me`) {
+      if (init.headers?.authorization === "Bearer at-alice-new") {
+        return new Response(JSON.stringify({ code: 0, data: { id: 1, email, username: "alice" } }), {
+          status: 200, headers: { "content-type": "application/json" },
+        })
+      }
+      if (init.headers?.authorization === "Bearer at-bob-wrong") {
+        return new Response(JSON.stringify({ code: 0, data: { id: 2, email: "bob@example.test", username: "bob" } }), {
+          status: 200, headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response(JSON.stringify({ code: 401 }), { status: 401, headers: { "content-type": "application/json" } })
+    }
+    if (url === `${site}/api/v1/auth/login`) {
+      const body = JSON.parse(init.body)
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { access_token: "at-pw-new", refresh_token: "rt-pw-new", expires_in: 3600, token_type: "Bearer", user: { email: body.email, username: "alice" } },
+      }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return originalFetch(input, init)
+  }
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const settings = createAccountSettings({
+    input: {
+      directory: configDir,
+      client: {
+        auth: {
+          async set({ path: { id }, body }) {
+            const all = readAuth()
+            all[id] = body
+            writeAuth(all)
+          },
+          async remove({ path: { id } }) {
+            const all = readAuth()
+            delete all[id]
+            writeAuth(all)
+          },
+        },
+      },
+    },
+    slots: [{ id: "sub2api-reauth", name: "Reauth", site }],
+    nativeProtocol() { return "responses" },
+    extractRawEmail(auth) { return auth.metadata.loginEmail || auth.metadata.email },
+    formatAccountLabel(em, s) { return `${em} · ${s}` },
+  })
+
+  // list() exposes authMethod without leaking password
+  assert.equal(settings.list().accounts[0].authMethod, "token")
+
+  const key = "b".repeat(64)
+  const server = createNativeSettings({ key, expires: Date.now() + 60_000, ...settings })
+  const postReauth = async (payload) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(payload))])
+    req.method = "POST"
+    req.url = "/api/reauth"
+    req.headers = {
+      host: "127.0.0.1:4321",
+      origin: "null",
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    }
+    req.socket = { remoteAddress: "127.0.0.1", localPort: 4321 }
+    return await new Promise((resolve) => {
+      const res = {
+        statusCode: 200,
+        headers: {},
+        chunks: [],
+        writeHead(code, hdrs = {}) { this.statusCode = code; Object.assign(this.headers, hdrs); return this },
+        setHeader(name, value) { this.headers[String(name).toLowerCase()] = value },
+        end(chunk) {
+          if (chunk) this.chunks.push(Buffer.from(chunk))
+          resolve({ status: this.statusCode, body: JSON.parse(Buffer.concat(this.chunks).toString("utf8")) })
+        },
+      }
+      server.emit("request", req, res)
+    })
+  }
+
+  // Mismatched account token is rejected without touching stored session
+  const wrong = await postReauth({
+    account: acctId,
+    method: "token",
+    token: JSON.stringify({ auth_token: "at-bob-wrong", refresh_token: "rt-bob-wrong" }),
+  })
+  assert.equal(wrong.status, 400)
+  assert.match(wrong.body.error, /bob@example\.test/)
+  assert.equal(readAuth()[authKey].metadata.refreshToken, "rt-dead")
+
+  // Valid browser token updates credentials and preserves nativeCards & providers.json
+  const okTok = await postReauth({
+    account: acctId,
+    method: "token",
+    token: JSON.stringify({ auth_token: "at-alice-new", refresh_token: "rt-alice-new" }),
+  })
+  assert.equal(okTok.status, 200)
+  assert.deepEqual(okTok.body, { ok: true, account: acctId, authMethod: "token" })
+  const afterTok = readAuth()[authKey].metadata
+  assert.equal(afterTok.accessToken, "at-alice-new")
+  assert.equal(afterTok.refreshToken, "rt-alice-new")
+  assert.equal(afterTok.password, undefined)
+  assert.deepEqual(afterTok.nativeCards, { groups: { "group:1": "sub2api-reauth-1" } })
+  assert.equal(fs.readFileSync(file, "utf8"), initialProviders)
+
+  // Switching to password reauth updates password and flips authMethod to "password"
+  const okPw = await postReauth({
+    account: acctId,
+    method: "password",
+    email,
+    password: "new-secret-password",
+  })
+  assert.equal(okPw.status, 200)
+  assert.equal(okPw.body.authMethod, "password")
+  assert.equal(settings.list().accounts[0].authMethod, "password")
+  assert.equal(readAuth()[authKey].metadata.refreshToken, "rt-pw-new")
+})

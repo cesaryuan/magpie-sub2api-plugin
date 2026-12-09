@@ -70,7 +70,7 @@ async function openExternalUrl(url) {
 }
 
 /** Serve the sync settings and the authenticated preview/apply endpoints. */
-export function createNativeSettings({ key, expires, list, siteMetaList, balances, siteRechargeRate, prepare, apply, applied, openUrl = openExternalUrl }) {
+export function createNativeSettings({ key, expires, list, siteMetaList, balances, siteRechargeRate, prepare, apply, reauth, applied, openUrl = openExternalUrl }) {
   const plans = new Map()
   return createServer(async (request, response) => {
     const origin = request.headers.origin
@@ -106,7 +106,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
       response.end(JSON.stringify(value))
     }
 
-    if (!["/api/accounts", "/api/site-meta", "/api/balances", "/api/site-recharge-rate", "/api/open-url", "/api/preview", "/api/apply"].includes(route)) return json(404, { error: "页面不存在" })
+    if (!["/api/accounts", "/api/site-meta", "/api/balances", "/api/site-recharge-rate", "/api/open-url", "/api/preview", "/api/apply", "/api/reauth"].includes(route)) return json(404, { error: "页面不存在" })
     response.setHeader("Access-Control-Allow-Origin", "null")
     if (request.method === "OPTIONS") {
       response.writeHead(204, {
@@ -179,6 +179,12 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
           ...(plan.removeAccount ? { removeAccount: true } : {}),
           ...(plan.disableSite ? { disableSite: true } : {}),
         })
+      }
+      if (route === "/api/reauth") {
+        if (typeof reauth !== "function") {
+          return json(400, { error: "当前服务不支持更新登录凭据，请重新登录" })
+        }
+        return json(200, await reauth(input))
       }
       if (route === "/api/apply") {
         const entry = plans.get(input?.id)

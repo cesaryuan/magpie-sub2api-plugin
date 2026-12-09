@@ -74,8 +74,9 @@
       balanceExpired: "会话过期",
       balanceUnavailable: "余额不可用",
       balanceRefreshTip: "账户余额 · 点击刷新",
-      balanceExpiredTip: "登录会话已过期，请重新登录或删除账号",
+      balanceExpiredTip: "登录会话已过期 · 点击重新输入登录凭证",
       balanceRetryTip: "点击重试查询余额",
+      balanceRetryBtn: "重试查余额",
       openKeysPageTip: "打开该站点的 API 密钥页面",
       openKeysFailed: "无法自动打开浏览器，请手动访问：",
       accountsSaveFirst: "保存站点地址后即可查看或登录账号。",
@@ -119,6 +120,10 @@
       actionDeleteAccount: "删除账号",
       actionDeleteAccountTip: "移除该站点账号及其关联的 Magpie 供应商（不影响站点上的账号和 API Key）",
       actionLoginPreview: "登录并预览",
+      actionUpdateCredentials: "更新凭证",
+      reauthHeading: "会话已过期，重新输入凭证即可恢复（不影响现有供应商卡片）",
+      updatingCredentials: "正在验证并更新登录凭证…",
+      updateCredentialsSuccess: "登录凭证已更新。",
       planning: "正在读取站点 Key 并计算变更…",
       planningDelete: "正在检查该账号关联的供应商配置…",
       planningDisable: "正在检查禁用站点将删除的供应商…",
@@ -384,8 +389,9 @@
       balanceExpired: "Expired",
       balanceUnavailable: "Unavailable",
       balanceRefreshTip: "Account balance · Click to refresh",
-      balanceExpiredTip: "Session expired; sign in again or remove account",
+      balanceExpiredTip: "Session expired · Click to re-enter credentials",
       balanceRetryTip: "Click to retry balance check",
+      balanceRetryBtn: "Retry check",
       openKeysPageTip: "Open this site's API Keys page",
       openKeysFailed: "Unable to open browser automatically. Please visit: ",
       accountsSaveFirst: "Save the site URL to view or sign in accounts.",
@@ -429,6 +435,10 @@
       actionDeleteAccount: "Remove",
       actionDeleteAccountTip: "Remove this account and its Magpie providers (does not affect the remote account or API keys)",
       actionLoginPreview: "Sign in & preview",
+      actionUpdateCredentials: "Update credentials",
+      reauthHeading: "Session expired; re-enter credentials to restore (existing provider cards stay intact)",
+      updatingCredentials: "Verifying and updating credentials…",
+      updateCredentialsSuccess: "Credentials updated.",
       planning: "Reading keys and preparing preview…",
       planningDelete: "Checking linked providers…",
       planningDisable: "Checking providers to remove on disable…",
@@ -1556,13 +1566,40 @@
     return draft;
   }
 
-  function getSignInDraft(key, defaultMode = "group") {
+  function reauthKeyFor(accountId) {
+    return `reauth:${accountId}`;
+  }
+
+  function getSignInDraft(key, defaultMode = "group", defaults = null) {
     let draft = signInDrafts.get(key);
     if (!draft) {
-      draft = { method: "password", site: "", email: "", password: "", token: "", mode: defaultMode };
+      draft = {
+        method: defaults?.method === "token" ? "token" : "password",
+        site: "",
+        email: typeof defaults?.email === "string" ? defaults.email : "",
+        password: "",
+        token: "",
+        mode: defaultMode,
+      };
       signInDrafts.set(key, draft);
     }
     return draft;
+  }
+
+  function openReauthDrawer(acc, ownerRow = null) {
+    const key = reauthKeyFor(acc.id);
+    if (ownerRow && !ownerRow.open) {
+      ownerRow.open = true;
+      openSignInKey = key;
+    } else {
+      openSignInKey = openSignInKey === key ? "" : key;
+    }
+    if (openSignInKey === key) {
+      const defaultMethod = acc.authMethod === "token" ? "token" : "password";
+      const draft = getSignInDraft(key, acc.mode || "group", { method: defaultMethod, email: acc.email || "" });
+      if (!draft.email && acc.email) draft.email = acc.email;
+    }
+    render();
   }
 
   function reportSizeLater() {
@@ -2208,6 +2245,30 @@
 
   // ---- Provider Mode Preview & Apply ----
 
+  async function runReauth(payload, { clearSecretsFrom = null } = {}) {
+    const dict = t();
+    globalBusy = true;
+    setNotice("info", dict.updatingCredentials);
+    render();
+    try {
+      await serviceRequest("reauth", payload);
+      if (clearSecretsFrom) {
+        clearSecretsFrom.password = "";
+        clearSecretsFrom.token = "";
+      }
+      openSignInKey = "";
+      balanceMap.delete(payload.account);
+      setNotice("ok", dict.updateCredentialsSuccess);
+      await loadServiceAccounts({ retries: 4 });
+      void refreshBalances({ accountId: payload.account, force: true });
+    } catch (err) {
+      setNotice("err", String(err?.message || err || ""));
+    } finally {
+      globalBusy = false;
+      render();
+    }
+  }
+
   async function runPreview(payload, { clearSecretsFrom = null, autoTopUpRowKey = "" } = {}) {
     const dict = t();
     globalBusy = true;
@@ -2537,9 +2598,10 @@
     return { wrap, draft, canPrune };
   }
 
-  function createBalanceBadge(acc, dict) {
+  function createBalanceBadge(acc, dict, { ownerRow = null } = {}) {
     const entry = balanceMap.get(acc.id);
     const loading = balanceLoadingIds.has(acc.id);
+    const expired = !loading && !entry?.balance && entry?.signIn === "expired";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.disabled = globalBusy || Boolean(savingKey) || loading;
@@ -2556,10 +2618,11 @@
       cls += low ? " is-zero" : " is-ok";
       text = entry.balance;
       tip = dict.balanceRefreshTip;
-    } else if (entry?.signIn === "expired") {
+    } else if (expired) {
       cls += " is-warn";
       text = dict.balanceExpired;
-      tip = entry.error || dict.balanceExpiredTip;
+      tip = dict.balanceExpiredTip;
+      btn.setAttribute("aria-expanded", String(openSignInKey === reauthKeyFor(acc.id)));
     } else if (entry?.error) {
       cls += " is-err";
       text = dict.balanceUnavailable;
@@ -2574,12 +2637,16 @@
     btn.title = tip;
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      refreshBalances({ accountId: acc.id, force: true });
+      if (expired) {
+        openReauthDrawer(acc, ownerRow);
+      } else {
+        refreshBalances({ accountId: acc.id, force: true });
+      }
     });
     return btn;
   }
 
-  function createAccountSubRow(acc, dict, { disabled = false, showSite = true } = {}) {
+  function createAccountSubRow(acc, dict, { disabled = false, showSite = true, ownerRow = null } = {}) {
     const currentModes = Array.isArray(acc.modes) ? acc.modes : [];
     const { wrap: controls, draft, canPrune } = createInlineModeControls(acc, dict, { disabled });
     const busy = globalBusy || Boolean(savingKey);
@@ -2617,7 +2684,7 @@
       identity.append(pill);
     }
     if (!disabled) {
-      identity.append(createBalanceBadge(acc, dict));
+      identity.append(createBalanceBadge(acc, dict, { ownerRow }));
     }
 
     line.append(identity, controls);
@@ -2643,13 +2710,28 @@
     }
 
     box.append(line, metaRow);
+    if (!disabled && openSignInKey === reauthKeyFor(acc.id)) {
+      box.append(createSignInDrawer({
+        drawerKey: reauthKeyFor(acc.id),
+        slotId: acc.slotId || "",
+        fixedSite: acc.site,
+        reauthAccount: acc,
+        dict,
+      }));
+    }
     return box;
   }
 
-  function createSignInDrawer({ drawerKey, slotId = "", fixedSite = "", dict }) {
-    const draft = getSignInDraft(drawerKey, "group");
+  function createSignInDrawer({ drawerKey, slotId = "", fixedSite = "", reauthAccount = null, dict }) {
+    const isReauth = Boolean(reauthAccount);
+    const defaultMethod = isReauth && reauthAccount.authMethod === "token" ? "token" : "password";
+    const draft = getSignInDraft(drawerKey, reauthAccount?.mode || "group", {
+      method: defaultMethod,
+      email: reauthAccount?.email || "",
+    });
+    if (isReauth && !draft.email && reauthAccount.email) draft.email = reauthAccount.email;
     const drawer = document.createElement("div");
-    drawer.className = "signin-drawer";
+    drawer.className = isReauth ? "signin-drawer is-reauth" : "signin-drawer";
 
     const top = document.createElement("div");
     top.className = "signin-top";
@@ -2669,25 +2751,32 @@
       },
     );
 
-    const modeSeg = createSegmented(
-      modeItems(dict),
-      draft.mode,
-      {
-        disabled: globalBusy,
-        onChange: (nextMode) => {
-          draft.mode = nextMode;
-          render();
+    top.append(methodSeg);
+    if (!isReauth) {
+      const modeSeg = createSegmented(
+        modeItems(dict),
+        draft.mode,
+        {
+          disabled: globalBusy,
+          onChange: (nextMode) => {
+            draft.mode = nextMode;
+            render();
+          },
         },
-      },
-    );
-
-    top.append(methodSeg, modeSeg);
+      );
+      top.append(modeSeg);
+    } else {
+      const reauthNote = document.createElement("span");
+      reauthNote.className = "field-hint";
+      reauthNote.textContent = dict.reauthHeading;
+      top.append(reauthNote);
+    }
     drawer.append(top);
 
     const submitBtn = document.createElement("button");
     submitBtn.type = "button";
     submitBtn.className = "btn btn-sm btn-primary";
-    submitBtn.textContent = dict.actionLoginPreview;
+    submitBtn.textContent = isReauth ? dict.actionUpdateCredentials : dict.actionLoginPreview;
 
     const updateReady = () => {
       const hasSite = Boolean(fixedSite || draft.site.trim());
@@ -2821,9 +2910,22 @@
     const footer = document.createElement("div");
     footer.className = "signin-footer";
 
-    const hint = document.createElement("p");
-    hint.className = "field-hint";
-    hint.textContent = modeHint(draft.mode, dict);
+    if (isReauth) {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn btn-sm btn-ghost";
+      retryBtn.textContent = dict.balanceRetryBtn;
+      retryBtn.disabled = globalBusy || balanceLoadingIds.has(reauthAccount.id);
+      retryBtn.addEventListener("click", () => {
+        refreshBalances({ accountId: reauthAccount.id, force: true });
+      });
+      footer.append(retryBtn);
+    } else {
+      const hint = document.createElement("p");
+      hint.className = "field-hint";
+      hint.textContent = modeHint(draft.mode, dict);
+      footer.append(hint);
+    }
 
     const actions = document.createElement("div");
     actions.className = "signin-footer-actions";
@@ -2839,6 +2941,24 @@
     });
 
     submitBtn.addEventListener("click", () => {
+      if (isReauth) {
+        const payload = {
+          account: reauthAccount.id,
+          method: draft.method,
+        };
+        if (draft.method === "token") {
+          if (!validateBrowserTokenJson(draft.token)) {
+            setNotice("err", dict.tokenInvalid);
+            return;
+          }
+          payload.token = draft.token;
+        } else {
+          payload.email = draft.email;
+          payload.password = draft.password;
+        }
+        runReauth(payload, { clearSecretsFrom: draft });
+        return;
+      }
       const ownerRow = rows.find((r) => r._key === drawerKey);
       const wantsAutoTopUp = Boolean(
         ownerRow?._saved?.autoReadTopUpRate &&
@@ -2868,7 +2988,7 @@
 
     updateReady();
     actions.append(cancelBtn, submitBtn);
-    footer.append(hint, actions);
+    footer.append(actions);
     drawer.append(footer);
     return drawer;
   }
@@ -4383,7 +4503,7 @@
 
       if (!row.isDraft && !row.disabled && !siteUrlChanged && serviceState === "ready") {
         if (!row.open && siteAccount) {
-          right.append(createBalanceBadge(siteAccount, dict), createInlineModeControls(siteAccount, dict).wrap);
+          right.append(createBalanceBadge(siteAccount, dict, { ownerRow: row }), createInlineModeControls(siteAccount, dict).wrap);
         } else if (!row.open && !siteAccount) {
           const btnSignIn = document.createElement("button");
           btnSignIn.type = "button";
@@ -4631,7 +4751,7 @@
         sub.append(accHead);
 
         if (siteAccount) {
-          sub.append(createAccountSubRow(siteAccount, dict, { showSite: false }));
+          sub.append(createAccountSubRow(siteAccount, dict, { showSite: false, ownerRow: row }));
         } else if (drawerOpen) {
           sub.append(createSignInDrawer({
             drawerKey: row._key,

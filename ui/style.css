@@ -1090,6 +1090,11 @@ body {
   gap: 8px;
 }
 
+.signin-drawer.is-reauth {
+  margin-top: 4px;
+  background: var(--s2a-canvas);
+}
+
 .signin-top {
   display: flex;
   align-items: center;
