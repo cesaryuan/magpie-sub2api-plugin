@@ -264,7 +264,14 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   assert.equal(preview.companion.changed, true)
   // Old native card for 3882 is migrated/deleted instead of kept empty
   assert.ok(preview.changes.deleted.some((c) => c.id === `${SLOT_ID}-3882`))
-  assert.ok(preview.changes.created.some((c) => c.id === SLOT_ID))
+  const createdCompanion = preview.changes.created.find((c) => c.id === SLOT_ID)
+  assert.ok(createdCompanion)
+  assert.equal(createdCompanion.name, "码愿 · 香蕉生图 · 1.15x（插件）")
+
+  // Before applying companion auth, plugin config name is the bare site name
+  const beforeConfig = {}
+  pluginHooks.config(beforeConfig)
+  assert.equal(beforeConfig.provider[SLOT_ID].name, "码愿")
 
   await accountSettings.apply(preview)
 
@@ -273,19 +280,22 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   assert.equal(providers.some((p) => p.id === `${SLOT_ID}-3774`), true, "regular Gemini chat group stays native")
   assert.equal(providers.some((p) => p.id === `${SLOT_ID}-3762`), true, "OpenAI group stays native")
 
-  // Companion settings-only record in providers.json has unlisted + auto priceRate, no endpoints
+  // Companion settings-only record in providers.json AND dynamic plugin config name match the preview exactly
   const companionStored = providers.find((p) => p.id === SLOT_ID)
   assert.ok(companionStored, "companion settings-only record created in providers.json")
+  assert.equal(companionStored.name, createdCompanion.name)
   assert.equal(companionStored.unlisted, true)
   assert.equal(companionStored.priceRate, 1.15)
   assert.equal(companionStored.gemini, undefined)
   assert.equal(companionStored.chat, undefined)
+  assert.equal(beforeConfig.provider[SLOT_ID].name, createdCompanion.name)
 
   // Companion auth in plugin-auth.json is strictly scoped (no panel tokens, only banana key)
   const savedAuths = store.read()
   const companionAuth = savedAuths[`${SLOT_ID}#${ACCOUNT_ID}`]
   assert.ok(companionAuth)
   assert.equal(companionAuth.metadata.sub2apiCompanion, "gemini-image")
+  assert.equal(companionAuth.metadata.sub2apiCompanionName, createdCompanion.name)
   assert.deepEqual(companionAuth.metadata.sub2apiCompanionGroups, ["group:111"])
   assert.equal(companionAuth.metadata.protocol, "gemini")
   assert.equal(companionAuth.metadata.accessToken, undefined)
@@ -361,9 +371,12 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   const removePreview = await accountSettings.prepare({ account: ACCOUNT_ID, mode: "group" }, { automatic: true })
   assert.equal(removePreview.companion, undefined)
   assert.ok(removePreview.old.some((e) => e.key === `${SLOT_ID}#${ACCOUNT_ID}`))
-  assert.ok(removePreview.changes.deleted.some((c) => c.id === SLOT_ID))
+  const deletedCompanion = removePreview.changes.deleted.find((c) => c.id === SLOT_ID)
+  assert.ok(deletedCompanion)
+  assert.equal(deletedCompanion.name, createdCompanion.name)
   await accountSettings.apply(removePreview)
   assert.equal(store.read()[`${SLOT_ID}#${ACCOUNT_ID}`], undefined)
+  assert.equal(beforeConfig.provider[SLOT_ID].name, "码愿")
   const afterRemoveProviders = JSON.parse(fs.readFileSync(providersFile, "utf8")).providers
   assert.equal(afterRemoveProviders.some((p) => p.id === SLOT_ID), false)
 })

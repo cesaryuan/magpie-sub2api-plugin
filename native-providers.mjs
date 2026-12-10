@@ -886,6 +886,9 @@ export function planNativeProviders({
         ? resolveAutoRates("site", pluginCard.keys, resolvedConfig, topUpRate)
         : null
       const desiredPriceRate = manualPriceRate ?? autoRates?.autoPriceRate ?? null
+      const companionName = typeof pluginCard.name === "string" && pluginCard.name.trim()
+        ? pluginCard.name.trim().slice(0, 120)
+        : ""
       const isNewCompanion = pluginCard.action === "created"
       if (stored && (isNewCompanion || pluginCard.action === "updated")) {
         const prev = JSON.stringify(stored)
@@ -894,6 +897,7 @@ export function planNativeProviders({
       }
       if (isNewCompanion) {
         const nextEntry = stored ? { ...stored } : { id }
+        if (companionName) nextEntry.name = companionName
         if (resolvedConfig.effective.unlisted === true) nextEntry.unlisted = true
         if (desiredPriceRate !== null) nextEntry.priceRate = desiredPriceRate
         if (!stored && Object.keys(nextEntry).length > 1) {
@@ -906,6 +910,9 @@ export function planNativeProviders({
         }
       } else if (stored) {
         const prev = JSON.stringify(stored)
+        if (companionName && (!stored.name || resolvedConfig.explicitKeys.has("nameTemplate"))) {
+          stored.name = companionName
+        }
         if (resolvedConfig.explicitKeys.has("unlisted")) {
           if (resolvedConfig.effective.unlisted === true) stored.unlisted = true
           else delete stored.unlisted
@@ -919,6 +926,9 @@ export function planNativeProviders({
       }
     } else if (mode === "plugin" && stored && pluginCard.role === "destination") {
       for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
+      if (knownCards?.geminiImagePlugin === id && typeof stored.name === "string" && stored.name.endsWith("（插件）")) {
+        delete stored.name
+      }
     }
     const { keys: _ignoredKeys, companion: _ignoredCompanion, ...publicCard } = pluginCard
     if (pluginCard.action === "created" || pluginCard.action === "updated" || pluginCard.action === "deleted") {

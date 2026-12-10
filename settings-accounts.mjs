@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
 import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue } from "./icon.mjs"
+import { formatRateMultiplier } from "./models.mjs"
 import {
   applyNativeProviders, existingNativeModes, existingNativeProviderIds, nativeBaseId, planNativeProviders,
   restoreNativeProviders, verifyNativePlan,
 } from "./native-providers.mjs"
-import { resolveNativeConfig } from "./native-config.mjs"
+import { renderNameTemplate, resolveNativeConfig } from "./native-config.mjs"
 
 const ARCHIVE = "native-sub2api-session#"
 const GEMINI_IMAGE_COMPANION = "gemini-image"
@@ -37,6 +38,39 @@ function sanitizeKeySlug(value) {
 
 function keyGroupToken(key) {
   return key?.groupId == null ? "ungrouped" : `group:${key.groupId}`
+}
+
+/** Build the companion plugin card display name using the same name template as sibling native cards. */
+function companionCardName(siteName, keys, template, identity) {
+  const groupNames = [...new Set(keys.map((key) => String(key.groupName ?? "").trim()).filter(Boolean))]
+  const groupLabel = groupNames.length === 1 ? groupNames[0] : "Gemini 生图"
+  const rates = [...new Set(keys.map((key) => formatRateMultiplier(key.rateMultiplier)).filter(Boolean))]
+  const rate = rates.length === 1 ? rates[0] : ""
+  const keyNames = [...new Set(keys.map((key) => String(key.name ?? "").trim()).filter(Boolean))]
+  const keyPart = keyNames.length
+    ? keyNames.slice(0, 2).join("/") + (keyNames.length > 2 ? ` 等${keyNames.length}个` : "")
+    : ""
+  const first = keys[0] || {}
+  const platforms = [...new Set(keys.map((key) => String(key.platform ?? "").trim()).filter(Boolean))]
+  const rendered = renderNameTemplate(template, {
+    site: siteName,
+    group: groupLabel,
+    rate,
+    key: keyPart,
+    keyId: first.id ?? "",
+    groupId: groupNames.length === 1 ? (first.groupId ?? "") : "",
+    platform: platforms.length === 1 ? platforms[0] : "",
+    account: identity || "",
+  })
+  return `${rendered}（插件）`.slice(0, 120)
+}
+
+/** Resolve the stored display name for a plugin/companion provider card. */
+function storedPluginCardName(entries, provider, fallback) {
+  const match = entries.find((entry) => !entry.archived && entry.provider === provider && isCompanionEntry(entry))
+  const companionName = match ? meta(match.auth, "sub2apiCompanionName") : ""
+  if (typeof companionName === "string" && companionName.trim()) return companionName.trim()
+  return fallback
 }
 
 /** Hash the relay and account to identify a login without exposing its email in an auth key. */
@@ -551,7 +585,7 @@ export function createAccountSettings({
       const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !entries.some((entry) => entry.key === key))
       return {
         id: provider,
-        name: slotById.get(provider)?.name || siteName || provider,
+        name: storedPluginCardName(pluginEntries, provider, slotById.get(provider)?.name || siteName || provider),
         action: remains ? "updated" : "deleted",
         accountOnly: remains,
         role: "source",
@@ -659,7 +693,7 @@ export function createAccountSettings({
       const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
       return {
         id: provider,
-        name: slotById.get(provider)?.name || siteName || provider,
+        name: storedPluginCardName(pluginEntries, provider, slotById.get(provider)?.name || siteName || provider),
         action: remains ? "updated" : "deleted",
         accountOnly: remains,
         role: "source",
@@ -934,10 +968,12 @@ export function createAccountSettings({
         const existingSlotEntry = now.find((entry) => entry.key === companionKey)
         const existingCompanion = existingSlotEntry && isCompanionEntry(existingSlotEntry) ? existingSlotEntry : null
         const activeGroups = [...new Set(geminiImageKeys.map(keyGroupToken))].sort()
+        const companionLabel = companionCardName(name, geminiImageKeys, nativeConfig.effective.nameTemplate, email.toLowerCase())
         const companionAuth = makeGeminiImageCompanionAuth(next, geminiImageKeys, email, {
           mode,
           slotId: slot.id,
           groups: activeGroups,
+          displayName: companionLabel,
           itemsByGroup: discoveredModels?.geminiImageItemsByGroup,
           priorAuth: existingCompanion?.auth,
         })
@@ -947,10 +983,6 @@ export function createAccountSettings({
           migratedKeySlugs = new Set(geminiImageKeys.map((key) => sanitizeKeySlug(key.id)).filter(Boolean))
           companionGroupList.push(...activeGroups)
           const changed = !existingSlotEntry || JSON.stringify(found.auths[companionKey]) !== JSON.stringify(companionAuth)
-          const groupNames = [...new Set(geminiImageKeys.map((key) => String(key.groupName ?? "").trim()).filter(Boolean))]
-          const companionLabel = groupNames.length === 1
-            ? `${name} · ${groupNames[0]}（插件）`
-            : `${name} · Gemini 生图（插件）`
           companion = {
             key: companionKey,
             provider: slot.id,
@@ -970,8 +1002,14 @@ export function createAccountSettings({
     const old = now.filter((entry) => entry.key !== targetKey && entry.key !== companion?.key)
     const cards = [...new Set(old.filter((entry) => !entry.archived).map((entry) => entry.provider))].map((provider) => {
       const remains = Object.keys(found.auths).some((key) => key.split("#")[0] === provider && !old.some((entry) => entry.key === key))
-      return { id: provider, name: slotById.get(provider)?.name || provider,
-        action: remains ? "updated" : "deleted", accountOnly: remains, role: "source", account: email }
+      return {
+        id: provider,
+        name: storedPluginCardName(old, provider, slotById.get(provider)?.name || provider),
+        action: remains ? "updated" : "deleted",
+        accountOnly: remains,
+        role: "source",
+        account: email,
+      }
     })
     if (mode === "plugin") {
       const shares = Object.keys(found.auths).some((key) => key.split("#")[0] === slot.id && key !== targetKey)

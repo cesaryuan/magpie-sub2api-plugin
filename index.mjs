@@ -1680,11 +1680,37 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
     try { await input?.client?.auth?.set?.({ path: { id: providerId }, body: updated }) } catch {}
   }
 
+  /** Match the previewed companion label when this slot exclusively hosts a Gemini image companion. */
+  const resolveProviderDisplayName = () => {
+    if (!nonEmpty(input?.directory)) return providerName
+    const auths = readJsonObjectBestEffort(path.join(input.directory, "plugin-auth.json"))
+    if (!auths) return providerName
+    const entries = Object.entries(auths)
+      .filter(([key, value]) => (key === providerId || key.startsWith(`${providerId}#`)) && isObject(value))
+      .map(([, value]) => value)
+    if (!entries.length || !entries.every((entry) => isGeminiImageCompanion(entry))) return providerName
+    const explicit = entries
+      .map((entry) => meta(entry, "sub2apiCompanionName"))
+      .find((value) => typeof value === "string" && value.trim())
+    if (explicit) {
+      return explicit.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || providerName
+    }
+    const groupNames = [...new Set(
+      entries.flatMap((entry) => savedApiKeys(entry)).map((key) => String(key.groupName ?? "").trim()).filter(Boolean),
+    )]
+    const fallback = groupNames.length === 1
+      ? `${providerName} · ${groupNames[0]}（插件）`
+      : `${providerName} · Gemini 生图（插件）`
+    return fallback.slice(0, 120)
+  }
+
   return {
     config(config) {
       config.provider ??= {}
       config.provider[providerId] ??= {
-        name: providerName,
+        get name() {
+          return resolveProviderDisplayName()
+        },
         npm: "@ai-sdk/openai-compatible",
         api: "https://sub2api.invalid/v1",
         models: {},
@@ -1974,13 +2000,16 @@ function scheduleNativeSync(configDir, refresh, log, intervalMinutes) {
 }
 
 /** Build a plugin-mode companion auth entry scoped solely to Gemini image groups (no panel tokens). */
-function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups, itemsByGroup, priorAuth } = {}) {
+function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups, displayName, itemsByGroup, priorAuth } = {}) {
   const usable = keys.filter((key) => key.usable && nonEmpty(key.key))
   const selected = usable[0]
   if (!selected) return null
   const site = meta(auth, "site")
   const siteName = cleanSiteName(meta(auth, "siteName"))
   const persistedIcon = compactPersistedIcon(meta(auth, "siteIcon"))
+  const companionName = typeof displayName === "string"
+    ? displayName.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
+    : ""
   const sources = []
   if (itemsByGroup instanceof Map) {
     for (const key of usable) {
@@ -2024,6 +2053,7 @@ function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups,
       ...(routes ? { modelRoutes: routes } : {}),
       sub2apiCompanion: "gemini-image",
       sub2apiCompanionGroups: groupList,
+      ...(companionName ? { sub2apiCompanionName: companionName } : {}),
       sub2apiMode: mode,
       ...(slotId ? { sub2apiSlot: slotId } : {}),
       ...(siteName ? { siteName } : {}),
