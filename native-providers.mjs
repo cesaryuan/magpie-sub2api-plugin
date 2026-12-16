@@ -382,11 +382,19 @@ function targetCardName(template, vars) {
   return renderNameTemplate(template, vars)
 }
 
+const LEGACY_DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate}"
+
 /** Recover a legacy group rate only when the card still has its generated name. */
 function rateFromGeneratedName(name, template, vars) {
-  if (!vars || !/\{rate\}/i.test(template)) return undefined
-  for (const [label] of String(name).matchAll(/\d+(?:\.\d+)?x/g)) {
-    if (targetCardName(template, { ...vars, rate: label }) === name) return Number(label.slice(0, -1))
+  if (!vars) return undefined
+  // Check both the active template (if it embeds {rate}) and the legacy default so pre-upgrade cards keep repricing.
+  const templates = /\{rate\}/i.test(template) && template !== LEGACY_DEFAULT_NAME_TEMPLATE
+    ? [template, LEGACY_DEFAULT_NAME_TEMPLATE]
+    : [LEGACY_DEFAULT_NAME_TEMPLATE]
+  for (const tpl of templates) {
+    for (const [label] of String(name).matchAll(/\d+(?:\.\d+)?x/g)) {
+      if (targetCardName(tpl, { ...vars, rate: label }) === name) return Number(label.slice(0, -1))
+    }
   }
 }
 
@@ -792,7 +800,7 @@ export function planNativeProviders({
         provider.icon = `file:${picture.name}`
         addedNative = true
       }
-      const changedNamedRate = legacyGroupRate != null && target.nameVars?.rate && old.name !== target.name
+      const changedNamedRate = legacyGroupRate != null && old.name !== target.name
       if (resolvedConfig.explicitKeys.has("nameTemplate") || changedNamedRate) {
         const title = target.name.slice(0, 120)
         const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)

@@ -266,7 +266,7 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   assert.ok(preview.changes.deleted.some((c) => c.id === `${SLOT_ID}-3882`))
   const createdCompanion = preview.changes.created.find((c) => c.id === SLOT_ID)
   assert.ok(createdCompanion)
-  assert.equal(createdCompanion.name, "码愿 · 香蕉生图 · 1.15x（插件）")
+  assert.equal(createdCompanion.name, "码愿 · 香蕉生图（插件）")
 
   // Before applying companion auth, plugin config name is the bare site name
   const beforeConfig = {}

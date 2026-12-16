@@ -206,8 +206,8 @@ test("native providers use concise IDs, trailing #id key labels, group rate+key 
 
   // Short IDs: <slotId>-<keyId>
   assert.deepEqual(saved.map((p) => p.id), ["sub2api-wyz-12", "sub2api-wyz-45"])
-  // Group display names follow the default template ({site} · {group} · {rate})
-  assert.deepEqual(saved.map((p) => p.name), ["WYZ · Claude · 0.5x", "WYZ · Codex · 1.5x"])
+  // Group display names follow the default template ({site} · {group})
+  assert.deepEqual(saved.map((p) => p.name), ["WYZ · Claude", "WYZ · Codex"])
   // Key labels place #id at the end
   assert.equal(saved[0].keyName, "Claude · cc-main · #12")
   assert.equal(saved[1].keyName, "Codex · codex-work · #45")
@@ -1453,11 +1453,14 @@ test("group repricing updates generated rates on old and new cards and preserves
     return JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
   }
   assert.equal(sync(0.5).priceRate, 0.5)
-  // Pre-upgrade cards have a generated name and group ID but no saved pricing history.
+  // Pre-upgrade cards have a legacy generated name ({site} · {group} · {rate}) and group ID but no saved pricing history.
+  const legacy = JSON.parse(fs.readFileSync(file, "utf8"))
+  legacy.providers[0].name = "Example relay · Group One · 0.5x"
+  fs.writeFileSync(file, JSON.stringify(legacy))
   knownCards = { groups: knownCards.groups }
   const repriced = sync(1.5)
   assert.equal(repriced.priceRate, 1.5)
-  assert.match(repriced.name, /1\.5x$/)
+  assert.equal(repriced.name, "Example relay · Group One")
   assert.equal(sync(0.75).priceRate, 0.75)
   const disk = JSON.parse(fs.readFileSync(file, "utf8"))
   disk.providers[0].priceRate = 0.42

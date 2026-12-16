@@ -175,7 +175,7 @@ test('ui/app.js helpers align provider IDs with index.mjs, track per-card dirtin
   assert.equal(badCheck.errors[3].icon, 'bad-icon');
   // Native defaults helper & site-level nativeDefaults round-trip
   assert.deepEqual(structuredClone(ui.BUILTIN_NATIVE_DEFAULTS), {
-    nameTemplate: '{site} · {group} · {rate}',
+    nameTemplate: '{site} · {group}',
     modelSelection: 'all',
     unlisted: true,
   });

@@ -11,7 +11,7 @@ export const BALANCE_METHODS = new Set(["", "POST"])
 export const REFRESH_INTERVALS = new Set(["", "6h", "1d"])
 
 /** Default display name template for generated native providers. */
-export const DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate}"
+export const DEFAULT_NAME_TEMPLATE = "{site} · {group}"
 
 /** Built-in defaults for newly created native Sub2API providers. */
 export const BUILTIN_NATIVE_DEFAULTS = Object.freeze({
