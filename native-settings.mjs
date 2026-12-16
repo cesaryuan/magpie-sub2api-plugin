@@ -175,6 +175,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
         return json(200, {
           id, changes: plan.changes, references: plan.references, account: plan.account,
           label: plan.label, saveSession: plan.saveSession,
+          ...(plan.applyConfig ? { applyConfig: true } : {}),
           ...(typeof plan.autoTopUpRate === "number" && plan.autoTopUpRate > 0 ? { autoTopUpRate: plan.autoTopUpRate } : {}),
           ...(plan.removeAccount ? { removeAccount: true } : {}),
           ...(plan.disableSite ? { disableSite: true } : {}),

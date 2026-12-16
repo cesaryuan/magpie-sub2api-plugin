@@ -1063,6 +1063,13 @@ body {
   flex-wrap: wrap;
 }
 
+.account-meta-checks {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .check-label {
   display: inline-flex;
   align-items: center;

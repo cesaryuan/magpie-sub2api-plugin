@@ -102,9 +102,31 @@ function syncPriceField(fields, field, desired, previous, keepMissing) {
 }
 
 /** Update automatic provider and per-key rates and record which values the next sync may replace. */
-function syncAutoRatesOnProvider(provider, members, mode, config, priorTopUpRate, previous, legacyGroupRate) {
+function syncAutoRatesOnProvider(provider, members, mode, config, priorTopUpRate, previous, legacyGroupRate, { isNew = false, applyConfig = false } = {}) {
   const auto = resolveAutoRates(mode, members, config, provider.topUpRate || 0)
   const manual = config.effective.priceRate > 0
+  if (manual && !isNew && !applyConfig) {
+    // Key-only sync leaves an existing card's manual/previous pricing intact while pruning removed keys.
+    const memberIds = new Set(members.map((member) => magpieKeyId(member.key)).filter(Boolean))
+    if (provider.keyPriceRates) {
+      const kept = {}
+      for (const [id, rate] of Object.entries(provider.keyPriceRates)) {
+        if (memberIds.has(id)) kept[id] = rate
+      }
+      if (Object.keys(kept).length) provider.keyPriceRates = kept
+      else delete provider.keyPriceRates
+    }
+    const preserved = {}
+    if (previous?.priceRate != null) preserved.priceRate = previous.priceRate
+    if (previous?.keyPriceRates) {
+      const keptManaged = {}
+      for (const [id, rate] of Object.entries(previous.keyPriceRates)) {
+        if (memberIds.has(id)) keptManaged[id] = rate
+      }
+      if (Object.keys(keptManaged).length) preserved.keyPriceRates = keptManaged
+    }
+    return preserved
+  }
   const managed = {}
   const keys = provider.keyPriceRates ?? {}
   const currentKeys = {}
@@ -641,7 +663,7 @@ function planImageSettings(configDir, targets, changes, nativeCards) {
 
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
-  configDir, site, identity, name, icon, keys, mode, prune = false, exclusive = false, pluginCards = [],
+  configDir, site, identity, name, icon, keys, mode, prune = false, applyConfig = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
   nativeConfig = null, modelsByTarget = null, imageModelsByTarget = null, allowUntracked = true,
   migratedGroups = null, migratedKeySlugs = null,
@@ -801,30 +823,40 @@ export function planNativeProviders({
         addedNative = true
       }
       const changedNamedRate = legacyGroupRate != null && old.name !== target.name
-      if (resolvedConfig.explicitKeys.has("nameTemplate") || changedNamedRate) {
+      if ((applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")) || changedNamedRate) {
         const title = target.name.slice(0, 120)
         const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
         provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
       }
       replaceKeys(provider, target.keys)
       const previousManagedRate = knownCards?.topUpRates?.[old.id] ?? knownCards?.topUpRates?.[record.matchedId]
-      const resetTopUpRate = priorTopUpRate > 0 && (
-        priorTopUpRate === previousManagedRate || resolvedConfig.resetTopUpRates?.includes(priorTopUpRate)
-      )
-      applyNativeConfigToProvider(provider, resolvedConfig, {
-        isNew: false, fetchedModels: target.fetchedModels, site, resetTopUpRate,
-      })
+      if (applyConfig) {
+        const resetTopUpRate = priorTopUpRate > 0 && (
+          priorTopUpRate === previousManagedRate || resolvedConfig.resetTopUpRates?.includes(priorTopUpRate)
+        )
+        applyNativeConfigToProvider(provider, resolvedConfig, {
+          isNew: false, fetchedModels: target.fetchedModels, site, resetTopUpRate,
+        })
+      }
     }
 
     const priorRates = knownCards?.managedRates?.[old?.id] ?? knownCards?.managedRates?.[record?.matchedId]
     managedRates[provider.id] = syncAutoRatesOnProvider(
       provider, target.keys, target.mode, resolvedConfig, priorTopUpRate, priorRates, legacyGroupRate,
+      { isNew, applyConfig },
     )
     if (old && Object.keys({ ...old, ...provider }).some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
       changes.updated.push(card(provider))
     }
-    if (resolvedConfig.explicitKeys.has("topUpRate") && provider.topUpRate > 0) {
-      nextTopUpRates[provider.id] = provider.topUpRate
+    if (isNew || applyConfig) {
+      if (resolvedConfig.explicitKeys.has("topUpRate") && provider.topUpRate > 0) {
+        nextTopUpRates[provider.id] = provider.topUpRate
+      }
+    } else {
+      const previousManagedRate = knownCards?.topUpRates?.[old.id] ?? knownCards?.topUpRates?.[record.matchedId]
+      if (previousManagedRate > 0 && provider.topUpRate === previousManagedRate) {
+        nextTopUpRates[provider.id] = previousManagedRate
+      }
     }
     if (target.mode === "site") nextKnownSite = provider.id
     else nextKnownGroups[target.targetKey] = provider.id
@@ -909,10 +941,10 @@ export function planNativeProviders({
         }
       } else if (stored) {
         const prev = JSON.stringify(stored)
-        if (companionName && (!stored.name || resolvedConfig.explicitKeys.has("nameTemplate"))) {
+        if (companionName && (!stored.name || (applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")))) {
           stored.name = companionName
         }
-        if (resolvedConfig.explicitKeys.has("unlisted")) {
+        if (applyConfig && resolvedConfig.explicitKeys.has("unlisted")) {
           if (resolvedConfig.effective.unlisted === true) stored.unlisted = true
           else delete stored.unlisted
         }
@@ -924,8 +956,12 @@ export function planNativeProviders({
         const previous = prior ? prior.priceRate : desiredPriceRate
         managedRates[id] = {}
         if (manualPriceRate !== null) {
-          stored.priceRate = manualPriceRate
-          managedRates[id].priceRate = manualPriceRate
+          if (isNewCompanion || applyConfig) {
+            stored.priceRate = manualPriceRate
+            managedRates[id].priceRate = manualPriceRate
+          } else if (prior?.priceRate != null) {
+            managedRates[id].priceRate = prior.priceRate
+          }
         } else {
           const keepMissing = pluginCard.keys?.some((key) => key.rateMultiplier == null)
           const rate = syncPriceField(stored, "priceRate", desiredPriceRate, previous, keepMissing)

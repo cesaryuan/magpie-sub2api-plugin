@@ -740,7 +740,7 @@ export function createAccountSettings({
   }
 
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
-  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, autoReadTopUpRate }, { automatic = false } = {}) {
+  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, applyConfig, autoReadTopUpRate }, { automatic = false } = {}) {
     if (mode === "delete") return prepareDelete(selected)
     if (mode === "disable") return prepareDisable(selected, slotId)
     let found = state()
@@ -1043,10 +1043,11 @@ export function createAccountSettings({
       })
     }
 
+    const shouldApplyConfig = !automatic && applyConfig === true
     const plan = planNativeProviders({
       configDir: dir, site, identity: email.toLowerCase(), name, icon,
       keys: nativeKeys,
-      mode, prune: prune === true, exclusive: true, pluginCards: cards,
+      mode, prune: prune === true, applyConfig: shouldApplyConfig, exclusive: true, pluginCards: cards,
       ...lookupOpts, nativeConfig, ...discoveredModels,
       ...(migratedGroups ? { migratedGroups, migratedKeySlugs } : {}),
     })
@@ -1065,6 +1066,7 @@ export function createAccountSettings({
       account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName),
       // Legacy cards may need only a session write to establish their automatic rate history.
       saveSession: !source || !isDeepStrictEqual(knownCards?.managedRates, plan.nativeCards.managedRates),
+      ...(shouldApplyConfig ? { applyConfig: true } : {}),
       ...(autoTopUpRate ? { autoTopUpRate } : {}),
       ...(companion ? { companion: { key: companion.key, auth: companion.auth, changed: companion.changed } } : {}),
       touched, snapshot: found.auths, next, targetKey, old,

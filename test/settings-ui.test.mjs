@@ -665,7 +665,7 @@ function bootUiDom({
     'affected-hint', 'affected-list', 'confirm-cancel', 'confirm-apply',
     'native-config-dialog', 'native-dialog-title', 'native-dialog-scope', 'native-dialog-subtitle',
     'native-dialog-close', 'native-dialog-error', 'native-dialog-body', 'native-dialog-reset',
-    'native-dialog-cancel', 'native-dialog-save',
+    'native-dialog-cancel', 'native-dialog-save-apply', 'native-dialog-save',
     'auto-sync-dialog', 'auto-sync-title', 'auto-sync-hint', 'auto-sync-error',
     'auto-sync-default', 'auto-sync-default-label', 'auto-sync-sites', 'auto-sync-cancel', 'auto-sync-save',
     'auto-sync-interval', 'auto-sync-interval-label',
@@ -1072,4 +1072,105 @@ test('clicking expired session badge opens inline credential editor and updates 
   const refreshedBadge = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('balance-pill') && el.className?.includes('is-ok'))[0];
   assert.ok(refreshedBadge, 'balance badge should update to healthy balance after reauth');
   assert.equal(refreshedBadge.textContent, '$18.00');
+});
+
+test('key sync defaults to applyConfig=false, respects checkbox opt-in, and site config modal offers Save & apply', async () => {
+  const previewPayloads = [];
+  const dom = bootUiDom({
+    isServiceOrigin: true,
+    initialHash: '#key=' + 'd'.repeat(64),
+    initialOptions: {
+      nativeSyncSession: { key: 'd'.repeat(64), expires: Date.now() + 60_000 },
+      sites: [{ id: 'demo', name: 'Demo', site: 'https://demo.example.test' }],
+    },
+    fetchImpl: async (url, init = {}) => {
+      const target = String(url);
+      if (target.endsWith('/api/accounts')) {
+        return Response.json({
+          accounts: [
+            {
+              id: 'acc-native',
+              slotId: 'sub2api-demo',
+              label: 'alice@example.test · https://demo.example.test',
+              site: 'https://demo.example.test',
+              email: 'alice@example.test',
+              mode: 'group',
+              modes: ['group'],
+            },
+          ],
+          sites: [],
+        });
+      }
+      if (target.endsWith('/api/preview')) {
+        const body = JSON.parse(init.body);
+        previewPayloads.push(body);
+        return Response.json({
+          id: `plan-${previewPayloads.length}`,
+          account: body.account,
+          label: 'alice@example.test',
+          applyConfig: body.applyConfig === true,
+          changes: { created: [], updated: [{ id: 'sub2api-demo-1', name: 'Demo · Group 1' }], deleted: [] },
+          references: [],
+        });
+      }
+      if (target.endsWith('/api/apply')) {
+        return Response.json({ changes: { created: [], updated: [{ id: 'sub2api-demo-1', name: 'Demo · Group 1' }], deleted: [] } });
+      }
+      return Response.json({});
+    },
+  });
+  await dom.flushAsync();
+
+  // Expand the saved site row to access account sync controls
+  const expandBtn = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('chevron-btn'))[0];
+  assert.ok(expandBtn);
+  expandBtn.click();
+
+  // Default Sync keys sends applyConfig: false
+  const syncBtn = () => dom.findAll(dom.byId['sites-list'], (el) => el.tagName === 'BUTTON' && el.textContent === '同步 Key')[0];
+  assert.ok(syncBtn());
+  syncBtn().click();
+  await dom.flushAsync();
+  assert.equal(previewPayloads.length, 1);
+  assert.equal(previewPayloads[0].applyConfig, false);
+  assert.doesNotMatch(dom.byId['confirm-summary'].textContent, /供应商配置/);
+  dom.byId['confirm-cancel'].click();
+
+  // Opting into "应用供应商配置" sends applyConfig: true and shows notice in confirm dialog
+  const applyCfgLabel = dom.findAll(dom.byId['sites-list'], (el) => el.className?.includes('check-label') && dom.textOf(el).includes('应用供应商配置'))[0];
+  assert.ok(applyCfgLabel);
+  const applyCfgCb = dom.findAll(applyCfgLabel, (el) => el.tagName === 'INPUT')[0];
+  applyCfgCb.checked = true;
+  applyCfgCb.dispatchEvent('change');
+  syncBtn().click();
+  await dom.flushAsync();
+  assert.equal(previewPayloads.length, 2);
+  assert.equal(previewPayloads[1].applyConfig, true);
+  assert.match(dom.byId['confirm-summary'].textContent, /供应商配置/);
+  dom.byId['confirm-apply'].click();
+  await dom.flushAsync();
+
+  // Global config modal hides Save & apply; site config modal shows it for a saved site with a native account
+  dom.byId['btn-global-native'].click();
+  assert.equal(dom.byId['native-dialog-save-apply'].hidden, true);
+  dom.byId['native-dialog-cancel'].click();
+
+  const siteCfgBtn = dom.findAll(dom.byId['sites-list'], (el) => el.tagName === 'BUTTON' && dom.textOf(el).includes('供应商配置'))[0];
+  assert.ok(siteCfgBtn);
+  siteCfgBtn.click();
+  assert.equal(dom.byId['native-dialog-save-apply'].hidden, false);
+
+  // Edit contexts and click "保存并应用" -> persists site defaults and opens preview with applyConfig: true
+  const contextsInput = dom.findAll(dom.byId['native-dialog-body'], (el) => el.tagName === 'INPUT' && el.placeholder?.includes('128k'))[0];
+  assert.ok(contextsInput);
+  contextsInput.value = '*=128k';
+  contextsInput.dispatchEvent('input');
+  dom.byId['native-dialog-save-apply'].click();
+  await dom.flushAsync();
+
+  assert.equal(dom.byId['native-config-dialog'].open, false);
+  assert.equal(dom.getOptions().sites[0].nativeDefaults.contexts, '*=128k');
+  assert.equal(previewPayloads.length, 3);
+  assert.deepEqual(previewPayloads[2], { account: 'acc-native', mode: 'group', prune: false, applyConfig: true });
+  assert.equal(dom.byId['confirmation'].open, true);
 });

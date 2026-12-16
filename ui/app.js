@@ -113,10 +113,12 @@
       currentModePrefix: "当前：",
       pruneLabel: "删除无可用 Key 的原生供应商",
       pruneTip: "勾选后，同步 Key 时会删除站点上已无可用 Key 的原生供应商卡片；未勾选则仅清空失效 Key 并保留卡片设置",
+      applyConfigLabel: "应用供应商配置",
+      applyConfigTip: "勾选后，同步 Key 时会将插件「供应商配置」中已修改的项写入现有原生卡片；默认不勾选，仅同步 Key 与自动倍率，保留你在 Magpie 中手动调整的卡片配置",
       actionSwitch: "切换模式",
       actionSwitchTip: "预览并切换该账号在 Magpie 中的供应商模式",
       actionSync: "同步 Key",
-      actionSyncTip: "从站点重新拉取最新 API Key 与分组，对比并同步到当前供应商",
+      actionSyncTip: "从站点重新拉取最新 API Key 与分组并同步（默认仅同步 Key 与自动倍率，不覆盖手动修改的卡片配置）",
       actionDeleteAccount: "删除账号",
       actionDeleteAccountTip: "移除该站点账号及其关联的 Magpie 供应商（不影响站点上的账号和 API Key）",
       actionLoginPreview: "登录并预览",
@@ -147,6 +149,7 @@
       confirmDisableSiteNote: "禁用站点将删除以下关联的供应商卡片，但会保留站点配置与本地登录会话，重新启用后可直接恢复。",
       confirmDeleteHint: "删除卡片会移除该卡片的模型选择与路由设置，历史用量记录会保留。",
       confirmSaveSession: "同时保存本次登录，便于之后同步 Key 或切换模式。",
+      confirmApplyConfigNote: "本次同步会将插件「供应商配置」中已修改的项写入现有原生卡片。",
       confirmAutoTopUpNote: (rate) => `已自动读取站点充值折扣 ${rate}，应用后将写入该站点供应商配置。`,
       changeCreated: "新增",
       changeUpdated: "更新",
@@ -182,8 +185,10 @@
       scopeSite: "站点覆盖",
       globalNativeSub: "生成的供应商的全局默认配置；非默认项会标记「已修改」（点击可恢复默认），单个站点可覆盖任意项。",
       siteNativeSub: "优先于全局配置；「已修改」表示沿用全局的非默认项，「站点」表示与全局不同（点击可恢复继承全局）。",
-      nativeSaved: "供应商配置已保存。卡片设置会在新建或下次同步时应用。",
+      nativeSaved: "供应商配置已保存，将应用于新建供应商。如需同步到已有卡片，请勾选「应用供应商配置」后同步，或在站点配置页点击「保存并应用」。",
       nativeDraftUpdated: "已暂存站点供应商配置，保存该站点后生效。",
+      saveAndApply: "保存并应用",
+      saveAndApplyTip: "保存站点供应商配置，并预览应用到当前已生成的原生卡片",
       nativeResetGlobal: "恢复默认",
       nativeResetSite: "恢复使用全局配置",
       modifiedBadge: "已修改",
@@ -428,10 +433,12 @@
       currentModePrefix: "Current: ",
       pruneLabel: "Delete native providers without usable keys",
       pruneTip: "When checked, Sync keys deletes native provider cards with no usable keys; otherwise clears expired keys and keeps card settings",
+      applyConfigLabel: "Apply provider config",
+      applyConfigTip: "When checked, Sync keys writes modified plugin provider config fields onto existing native cards; otherwise only keys and automatic rates are synced, preserving manual edits in Magpie",
       actionSwitch: "Switch",
       actionSwitchTip: "Preview and switch this account's provider mode in Magpie",
       actionSync: "Sync keys",
-      actionSyncTip: "Fetch the latest API keys and groups from the site and sync changes into Magpie",
+      actionSyncTip: "Fetch the latest API keys and groups from the site and sync (only keys and automatic rates by default, preserving manual card edits)",
       actionDeleteAccount: "Remove",
       actionDeleteAccountTip: "Remove this account and its Magpie providers (does not affect the remote account or API keys)",
       actionLoginPreview: "Sign in & preview",
@@ -462,6 +469,7 @@
       confirmDisableSiteNote: "Disabling this site removes the provider cards below while keeping your site config and local session so you can restore them later.",
       confirmDeleteHint: "Removing a card clears its model picks and routing rules. Usage history is preserved.",
       confirmSaveSession: "This sign-in will be saved for future syncs and mode switches.",
+      confirmApplyConfigNote: "Modified plugin provider config fields will also be applied to existing native cards.",
       confirmAutoTopUpNote: (rate) => `Auto-read site top-up rate ${rate}; it will be saved to this site's provider config.`,
       changeCreated: "Add",
       changeUpdated: "Update",
@@ -497,8 +505,10 @@
       scopeSite: "Site override",
       globalNativeSub: "Global defaults for generated native providers; non-default fields show a Modified badge (click to reset). Sites can override any field.",
       siteNativeSub: "Overrides global defaults; Modified marks inherited non-default global fields, and Site marks fields differing from global (click to inherit).",
-      nativeSaved: "Provider config saved. Card settings apply when cards are created or synced.",
+      nativeSaved: "Provider config saved for new providers. To update existing cards, check 'Apply provider config' before syncing or use 'Save & apply' in site config.",
       nativeDraftUpdated: "Site provider config staged; save this site to persist.",
+      saveAndApply: "Save & apply",
+      saveAndApplyTip: "Save site provider config and preview applying it to existing native cards",
       nativeResetGlobal: "Restore defaults",
       nativeResetSite: "Use global defaults",
       modifiedBadge: "Modified",
@@ -1476,6 +1486,7 @@
     nativeDialogBody: document.getElementById("native-dialog-body"),
     nativeDialogReset: document.getElementById("native-dialog-reset"),
     nativeDialogCancel: document.getElementById("native-dialog-cancel"),
+    nativeDialogSaveApply: document.getElementById("native-dialog-save-apply"),
     nativeDialogSave: document.getElementById("native-dialog-save"),
     syncDialog: document.getElementById("auto-sync-dialog"),
     syncTitle: document.getElementById("auto-sync-title"),
@@ -1560,7 +1571,7 @@
   function getAccountDraft(acc) {
     let draft = accountDrafts.get(acc.id);
     if (!draft) {
-      draft = { mode: acc.mode || (acc.modes?.[0] ?? "plugin"), prune: false };
+      draft = { mode: acc.mode || (acc.modes?.[0] ?? "plugin"), prune: false, applyConfig: false };
       accountDrafts.set(acc.id, draft);
     }
     return draft;
@@ -1838,7 +1849,7 @@
         if (acc.balance) balanceMap.set(acc.id, acc.balance);
         const existing = accountDrafts.get(acc.id);
         if (!existing || !MODES.includes(existing.mode)) {
-          accountDrafts.set(acc.id, { mode: acc.mode || acc.modes?.[0] || "plugin", prune: false });
+          accountDrafts.set(acc.id, { mode: acc.mode || acc.modes?.[0] || "plugin", prune: false, applyConfig: false });
         }
       }
       serviceState = "ready";
@@ -2370,7 +2381,7 @@
         }
         const fresh = accounts.find((a) => a.id === appliedAccount);
         if (fresh) {
-          accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false });
+          accountDrafts.set(fresh.id, { mode: fresh.mode || fresh.modes?.[0] || "plugin", prune: false, applyConfig: false });
         }
         void refreshBalances({ accountId: appliedAccount, force: true });
       }
@@ -2424,6 +2435,7 @@
             plan.label,
             plan.changes?.deleted?.length ? dict.confirmDeleteHint : "",
             plan.saveSession ? dict.confirmSaveSession : "",
+            plan.applyConfig ? dict.confirmApplyConfigNote : "",
             typeof plan.autoTopUpRate === "number" && plan.autoTopUpRate > 0 ? dict.confirmAutoTopUpNote(plan.autoTopUpRate) : "",
           ].filter(Boolean);
     el.confirmSummary.textContent = summaryParts.join(" ");
@@ -2571,7 +2583,10 @@
         disabled: busy,
         onChange: (nextMode) => {
           draft.mode = nextMode;
-          if (nextMode === "plugin" || !currentModes.includes(nextMode)) draft.prune = false;
+          if (nextMode === "plugin" || !currentModes.includes(nextMode)) {
+            draft.prune = false;
+            draft.applyConfig = false;
+          }
           render();
         },
       },
@@ -2591,6 +2606,7 @@
         account: acc.id,
         mode: draft.mode,
         prune: canPrune && draft.prune,
+        applyConfig: canPrune && Boolean(draft.applyConfig),
       });
     });
 
@@ -2697,6 +2713,19 @@
     metaRow.append(hint);
 
     if (canPrune) {
+      const checks = document.createElement("div");
+      checks.className = "account-meta-checks";
+
+      const applyCfgLbl = document.createElement("label");
+      applyCfgLbl.className = "check-label";
+      applyCfgLbl.title = dict.applyConfigTip;
+      const applyCfgCb = document.createElement("input");
+      applyCfgCb.type = "checkbox";
+      applyCfgCb.checked = !!draft.applyConfig;
+      applyCfgCb.disabled = busy || disabled;
+      applyCfgCb.addEventListener("change", () => { draft.applyConfig = applyCfgCb.checked; });
+      applyCfgLbl.append(applyCfgCb, document.createTextNode(dict.applyConfigLabel));
+
       const pruneLbl = document.createElement("label");
       pruneLbl.className = "check-label";
       pruneLbl.title = dict.pruneTip;
@@ -2706,7 +2735,9 @@
       pruneCb.disabled = busy || disabled;
       pruneCb.addEventListener("change", () => { draft.prune = pruneCb.checked; });
       pruneLbl.append(pruneCb, document.createTextNode(dict.pruneLabel));
-      metaRow.append(pruneLbl);
+
+      checks.append(applyCfgLbl, pruneLbl);
+      metaRow.append(checks);
     }
 
     box.append(line, metaRow);
@@ -3036,7 +3067,7 @@
     }
   }
 
-  async function persistSiteNativeDefaults(row, nextDefaults, { onError = null } = {}) {
+  async function persistSiteNativeDefaults(row, nextDefaults, { onError = null, successMessage = undefined } = {}) {
     const dict = t();
     const previousDefaults = row.nativeDefaults;
     const cleaned = nativeDefaultsWithRateReset(row._saved?.nativeDefaults, nextDefaults);
@@ -3052,12 +3083,33 @@
         ...savedSiteRow(r),
         nativeDefaults: r._key === row._key ? cleaned : r._saved.nativeDefaults,
       }));
-    const ok = await persistSiteRows(commitRows, { successMessage: dict.nativeSaved, savedKey: "", onError });
+    const ok = await persistSiteRows(commitRows, {
+      successMessage: successMessage === undefined ? dict.nativeSaved : successMessage,
+      savedKey: "",
+      onError,
+    });
     if (!ok) {
       row.nativeDefaults = previousDefaults;
       render();
     }
     return ok;
+  }
+
+  /** Find the active native-mode account bound to a saved, enabled site row. */
+  function nativeApplyTargetForRow(row) {
+    if (!row || row.isDraft || !row._saved || row.disabled || serviceState !== "ready") return null;
+    if (normalizeRowSnapshot(row).site !== row._saved.site) return null;
+    const check = validateSiteUrl(row.site);
+    if (!check.ok || !check.normalized) return null;
+    const idx = rows.indexOf(row);
+    if (idx < 0) return null;
+    const providerId = computeProviderIds(rows)[idx];
+    const acc = accounts.find((a) => a.slotId === providerId && a.site === check.normalized);
+    if (!acc) return null;
+    const nativeModes = (Array.isArray(acc.modes) ? acc.modes : []).filter((m) => m === "group" || m === "site");
+    if (!nativeModes.length) return null;
+    const mode = nativeModes.includes(acc.mode) ? acc.mode : nativeModes[0];
+    return { account: acc.id, mode };
   }
 
   /** Show validation and save errors next to the scheduling controls. */
@@ -3289,6 +3341,14 @@
     el.nativeDialogReset.textContent = isSite ? dict.nativeResetSite : dict.nativeResetGlobal;
     el.nativeDialogCancel.textContent = dict.cancel;
     el.nativeDialogSave.textContent = dict.save;
+    if (el.nativeDialogSaveApply) {
+      const siteRow = isSite ? rows.find((r) => r._key === state.rowKey) : null;
+      const canApply = Boolean(isSite && nativeApplyTargetForRow(siteRow));
+      el.nativeDialogSaveApply.hidden = !canApply;
+      el.nativeDialogSaveApply.textContent = dict.saveAndApply;
+      el.nativeDialogSaveApply.title = dict.saveAndApplyTip;
+      el.nativeDialogSaveApply.dataset.tip = dict.saveAndApplyTip;
+    }
 
     const addRow = (grid, { label, fields = [], control, hint = "", top = false }) => {
       const lbl = document.createElement("label");
@@ -4003,7 +4063,7 @@
     el.nativeDialogBody.replaceChildren(rootGrid);
   }
 
-  async function saveNativeModal() {
+  async function saveNativeModal({ applyToExisting = false } = {}) {
     if (!nativeModal) return;
     const dict = t();
     const state = nativeModal;
@@ -4127,6 +4187,7 @@
     });
     nativeModalError("");
     el.nativeDialogSave.disabled = true;
+    if (el.nativeDialogSaveApply) el.nativeDialogSaveApply.disabled = true;
     try {
       const onError = (msg) => nativeModalError(msg);
       if (state.scope === "global") {
@@ -4135,11 +4196,26 @@
       } else {
         const row = rows.find((r) => r._key === state.rowKey);
         if (!row) { closeNativeModal(); return; }
-        const ok = await persistSiteNativeDefaults(row, cleaned, { onError });
-        if (ok) closeNativeModal();
+        const ok = await persistSiteNativeDefaults(row, cleaned, {
+          onError,
+          ...(applyToExisting ? { successMessage: "" } : {}),
+        });
+        if (ok) {
+          closeNativeModal();
+          if (applyToExisting) {
+            const freshRow = rows.find((r) => r._key === state.rowKey);
+            const target = nativeApplyTargetForRow(freshRow);
+            if (target) {
+              await runPreview({ account: target.account, mode: target.mode, prune: false, applyConfig: true });
+            } else {
+              setNotice("ok", dict.nativeSaved);
+            }
+          }
+        }
       }
     } finally {
       el.nativeDialogSave.disabled = false;
+      if (el.nativeDialogSaveApply) el.nativeDialogSaveApply.disabled = false;
     }
   }
 
@@ -4793,7 +4869,10 @@
   el.btnAddBottom.addEventListener("click", addDraftRow);
   el.nativeDialogClose.addEventListener("click", closeNativeModal);
   el.nativeDialogCancel.addEventListener("click", closeNativeModal);
-  el.nativeDialogSave.addEventListener("click", saveNativeModal);
+  el.nativeDialogSave.addEventListener("click", () => saveNativeModal({ applyToExisting: false }));
+  if (el.nativeDialogSaveApply) {
+    el.nativeDialogSaveApply.addEventListener("click", () => saveNativeModal({ applyToExisting: true }));
+  }
   el.nativeDialogReset.addEventListener("click", () => {
     if (!nativeModal) return;
     const base = nativeBaseFor(nativeModal.scope);

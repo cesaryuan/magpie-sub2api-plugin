@@ -404,11 +404,27 @@ test("custom nameTemplate formats group and site cards, cleans empty vars, respe
   // Second key has no rate -> empty "()" is cleanly dropped while literal hyphen in "My-Relay" & "codex-k" stays intact
   assert.equal(saved[1].name, "[My-Relay] Codex - codex-k #45")
 
-  // Changing template and syncing updates existing cards' display names
-  const renamedPlan = planNativeProviders({
+  // Key-only sync (default) preserves existing cards' display names even when template changes
+  const keyOnlyPlan = planNativeProviders({
     configDir, site, identity, name: "My-Relay",
     keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
     knownCards: plan.nativeCards,
+    nativeConfig: {
+      global: { nameTemplate: "{group} · {rate} ({platform}) · {site}" },
+      site: {},
+    },
+  })
+  applyNativeProviders(configDir, keyOnlyPlan)
+  const preserved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(preserved[0].name, "[My-Relay] Claude (0.5x) - cc-main #12")
+  assert.equal(preserved[1].name, "[My-Relay] Codex - codex-k #45")
+
+  // Explicit config apply updates existing cards' display names to the new template
+  const renamedPlan = planNativeProviders({
+    configDir, site, identity, name: "My-Relay",
+    keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
+    applyConfig: true,
+    knownCards: keyOnlyPlan.nativeCards,
     nativeConfig: {
       global: { nameTemplate: "{group} · {rate} ({platform}) · {site}" },
       site: {},
@@ -1417,10 +1433,11 @@ test("native group and merged cards derive Magpie priceRate and keyPriceRates sa
   assert.deepEqual(after1.keyPriceRates, { [idB]: 1.8, [idC]: 0.9 })
   assert.equal(after1.keyPriceRates[idA], undefined)
 
-  // Turn ON topUpRate: removes matching auto rate on kC, keeps user's manual 1.8 on kB
+  // Turn ON topUpRate with applyConfig: removes matching auto rate on kC, keeps user's manual 1.8 on kB
   const sync2 = planNativeProviders({
     configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
     keys: [kB, kC], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+    applyConfig: true,
     knownCards: sync1.nativeCards,
     nativeConfig: { global: {}, site: { topUpRate: 0.07 } },
   })
@@ -1429,10 +1446,11 @@ test("native group and merged cards derive Magpie priceRate and keyPriceRates sa
   assert.equal(after2.topUpRate, 0.07)
   assert.deepEqual(after2.keyPriceRates, { [idB]: 1.8 })
 
-  // Turn OFF topUpRate (site sets topUpRate: null) and add kD: preserves kB=1.8, backfills kC=0.9 & kD=0.6
+  // Turn OFF topUpRate (site sets topUpRate: null) with applyConfig and add kD: preserves kB=1.8, backfills kC=0.9 & kD=0.6
   const sync3 = planNativeProviders({
     configDir: sFix.configDir, site: "https://sync.example.test", identity: ACCOUNT, name: "Sync",
     keys: [kB, kC, kD], mode: "site", slotId: "sub2api-sync", slotPinned: true,
+    applyConfig: true,
     knownCards: sync2.nativeCards,
     nativeConfig: { global: {}, site: { topUpRate: null } },
   })
@@ -1496,18 +1514,24 @@ test("sync updates a positive recharge rate and removes it when the setting retu
   let knownCards
 
   /** Apply a provider sync and read the actual stored card. */
-  function sync(site, { legacyReset = false } = {}) {
+  function sync(site, { legacyReset = false, applyConfig = true } = {}) {
     const tracked = legacyReset ? { groups: knownCards.groups } : knownCards
-    const plan = planNativeProviders({ ...spec, keys: [key], knownCards: tracked, nativeConfig: { site } })
+    const plan = planNativeProviders({ ...spec, keys: [key], applyConfig, knownCards: tracked, nativeConfig: { site } })
     applyNativeProviders(configDir, plan)
     knownCards = plan.nativeCards
     return JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
   }
 
-  assert.equal(sync({ topUpRate: 0.1 }).priceRate, 0.05)
+  assert.equal(sync({ topUpRate: 0.1 }, { applyConfig: false }).priceRate, 0.05)
+  // Key-only sync keeps the existing topUpRate and carries forward managed tracking until config is explicitly applied.
+  const untouched = sync({ topUpRate: 0.2 }, { applyConfig: false })
+  assert.equal(untouched.topUpRate, 0.1)
+  assert.equal(untouched.priceRate, 0.05)
   const updated = sync({ topUpRate: 0.2 })
   assert.equal(updated.topUpRate, 0.2)
   assert.equal(updated.priceRate, 0.1)
+  const stillKept = sync({}, { applyConfig: false })
+  assert.equal(stillKept.topUpRate, 0.2)
   const cleared = sync({})
   assert.equal(cleared.topUpRate, undefined)
   assert.equal(cleared.priceRate, 0.5)
@@ -1519,19 +1543,23 @@ test("sync updates a positive recharge rate and removes it when the setting retu
 
   sync({ topUpRate: 0.1 })
   fs.writeFileSync(file, JSON.stringify({ providers: [{ ...updated, topUpRate: 0.4, priceRate: 0.42 }] }))
+  // Key-only sync does not adopt a user-edited topUpRate as plugin-managed.
+  const keySyncManual = sync({ topUpRate: 0.1 }, { applyConfig: false })
+  assert.equal(keySyncManual.topUpRate, 0.4)
+  assert.equal(keySyncManual.priceRate, 0.42)
   const manual = sync({})
   assert.equal(manual.topUpRate, 0.4)
   assert.equal(manual.priceRate, 0.42)
 })
 
-test("sync enables a previously disabled model catalog and preserves user picks in list mode", (t) => {
+test("sync enables a previously disabled model catalog when applyConfig is set and preserves user picks in list mode", (t) => {
   const { configDir, file, spec } = fixture(t)
   const options = { ...spec, keys: [GROUP_ONE] }
   const initial = planNativeProviders({ ...options, nativeConfig: { site: { modelSelection: "none" } } })
   applyNativeProviders(configDir, initial)
   const catalog = ["chosen-model", "another-model"]
   const enabled = planNativeProviders({
-    ...options, knownCards: initial.nativeCards, nativeConfig: { site: { modelSelection: "all" } },
+    ...options, applyConfig: true, knownCards: initial.nativeCards, nativeConfig: { site: { modelSelection: "all" } },
     modelsByTarget: new Map([["group:1", catalog]]),
   })
   applyNativeProviders(configDir, enabled)
@@ -1542,12 +1570,103 @@ test("sync enables a previously disabled model catalog and preserves user picks 
   fs.writeFileSync(file, JSON.stringify(data))
 
   for (let sync = 0; sync < 2; sync++) {
-    const list = planNativeProviders({ ...options, knownCards: enabled.nativeCards, nativeConfig: { site: { modelSelection: "list" } } })
+    const list = planNativeProviders({
+      ...options, applyConfig: true, knownCards: enabled.nativeCards, nativeConfig: { site: { modelSelection: "list" } },
+    })
     applyNativeProviders(configDir, list)
     const [saved] = JSON.parse(fs.readFileSync(file, "utf8")).providers
     assert.deepEqual(saved.models, ["chosen-model"])
     assert.deepEqual(saved.pickedFrom, catalog)
   }
+})
+
+test("key-only sync preserves manual edits on existing native cards while still applying defaults to new cards", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  const defaults = {
+    global: {
+      nameTemplate: "[{site}] {group}",
+      modelSelection: "best",
+      contexts: "*=128k",
+      routing: "rotate",
+      unlisted: false,
+      headers: { "X-Env": "global" },
+      priceRate: 1.2,
+    },
+    site: {},
+  }
+  const initial = planNativeProviders({
+    ...spec,
+    keys: [{ ...GROUP_ONE, rateMultiplier: 0.5 }],
+    nativeConfig: defaults,
+  })
+  applyNativeProviders(configDir, initial)
+
+  // User manually customizes the existing card inside Magpie
+  const edited = JSON.parse(fs.readFileSync(file, "utf8"))
+  edited.providers[0].name = "My Custom Claude"
+  delete edited.providers[0].bestInFamily
+  edited.providers[0].models = ["claude-opus-4-6"]
+  edited.providers[0].pickedFrom = ["claude-opus-4-6", "claude-sonnet-4-6"]
+  edited.providers[0].contexts = { "claude-opus-4-6": 1_000_000 }
+  edited.providers[0].routing = "fast"
+  edited.providers[0].unlisted = true
+  edited.providers[0].headers = { "X-Custom": "mine" }
+  edited.providers[0].priceRate = 0.42
+  fs.writeFileSync(file, JSON.stringify(edited))
+
+  // Key-only sync adds a second key to group 1 and creates a new card for group 2
+  const extraGroup1Key = { id: 10, name: "g1-b", key: "sk-group-1-b", groupId: 1, groupName: "Group One", rateMultiplier: 0.5, protocol: "anthropic" }
+  const keySync = planNativeProviders({
+    ...spec,
+    keys: [{ ...GROUP_ONE, rateMultiplier: 0.5 }, extraGroup1Key, { ...GROUP_TWO, rateMultiplier: 1.5 }],
+    knownCards: initial.nativeCards,
+    nativeConfig: defaults,
+  })
+  applyNativeProviders(configDir, keySync)
+  const afterKeySync = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(afterKeySync.length, 2)
+
+  // Existing card synced the new key while keeping every manual edit untouched
+  const card1 = afterKeySync[0]
+  assert.equal(card1.keys.length, 1)
+  assert.equal(card1.keys[0].key, "sk-group-1-b")
+  assert.equal(card1.name, "My Custom Claude")
+  assert.equal(card1.bestInFamily, undefined)
+  assert.deepEqual(card1.models, ["claude-opus-4-6"])
+  assert.deepEqual(card1.contexts, { "claude-opus-4-6": 1_000_000 })
+  assert.equal(card1.routing, "fast")
+  assert.equal(card1.unlisted, true)
+  assert.deepEqual(card1.headers, { "X-Custom": "mine" })
+  assert.equal(card1.priceRate, 0.42)
+
+  // Newly created group 2 card still receives full plugin defaults
+  const card2 = afterKeySync[1]
+  assert.equal(card2.name, "[Example relay] Group Two")
+  assert.equal(card2.bestInFamily, true)
+  assert.deepEqual(card2.contexts, { "*": 128_000 })
+  assert.equal(card2.routing, "rotate")
+  assert.equal(card2.unlisted, undefined)
+  assert.deepEqual(card2.headers, { "X-Env": "global" })
+  assert.equal(card2.priceRate, 1.2)
+
+  // Explicit applyConfig pushes configured defaults onto existing cards
+  const configSync = planNativeProviders({
+    ...spec,
+    applyConfig: true,
+    keys: [{ ...GROUP_ONE, rateMultiplier: 0.5 }, extraGroup1Key, { ...GROUP_TWO, rateMultiplier: 1.5 }],
+    knownCards: keySync.nativeCards,
+    nativeConfig: defaults,
+  })
+  applyNativeProviders(configDir, configSync)
+  const afterConfigSync = JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
+  assert.equal(afterConfigSync.name, "[Example relay] Group One")
+  assert.equal(afterConfigSync.bestInFamily, true)
+  assert.equal(afterConfigSync.models, undefined)
+  assert.deepEqual(afterConfigSync.contexts, { "*": 128_000 })
+  assert.equal(afterConfigSync.routing, "rotate")
+  assert.equal(afterConfigSync.unlisted, undefined)
+  assert.deepEqual(afterConfigSync.headers, { "X-Env": "global" })
+  assert.equal(afterConfigSync.priceRate, 1.2)
 })
 
 test("parsePaymentRechargeRate, readSiteRechargeRate, and POST /api/site-recharge-rate read balance_recharge_multiplier safely", async (t) => {
