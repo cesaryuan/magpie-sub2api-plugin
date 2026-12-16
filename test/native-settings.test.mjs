@@ -1442,6 +1442,51 @@ test("native group and merged cards derive Magpie priceRate and keyPriceRates sa
   assert.deepEqual(after3.keyPriceRates, { [idB]: 1.8, [idC]: 0.9, [idD]: 0.6 })
 })
 
+test("group repricing updates generated rates on old and new cards and preserves a manual override", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  let knownCards
+  /** Sync a new upstream price and read the card as Magpie would. */
+  function sync(rateMultiplier) {
+    const plan = planNativeProviders({ ...spec, keys: [{ ...GROUP_ONE, rateMultiplier }], knownCards })
+    applyNativeProviders(configDir, plan)
+    knownCards = plan.nativeCards
+    return JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
+  }
+  assert.equal(sync(0.5).priceRate, 0.5)
+  // Pre-upgrade cards have a generated name and group ID but no saved pricing history.
+  knownCards = { groups: knownCards.groups }
+  const repriced = sync(1.5)
+  assert.equal(repriced.priceRate, 1.5)
+  assert.match(repriced.name, /1\.5x$/)
+  assert.equal(sync(0.75).priceRate, 0.75)
+  const disk = JSON.parse(fs.readFileSync(file, "utf8"))
+  disk.providers[0].priceRate = 0.42
+  fs.writeFileSync(file, JSON.stringify(disk))
+  assert.equal(sync(2).priceRate, 0.42)
+  assert.equal(sync(3).priceRate, 0.42)
+})
+
+test("merged cards follow uniform and per-key price changes across syncs", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  let knownCards
+  /** Apply the two upstream group rates and read the merged native card. */
+  function sync(first, second) {
+    const keys = [{ ...GROUP_ONE, rateMultiplier: first }, { ...GROUP_TWO, rateMultiplier: second }]
+    const plan = planNativeProviders({ ...spec, mode: "site", keys, knownCards })
+    applyNativeProviders(configDir, plan)
+    knownCards = plan.nativeCards
+    return JSON.parse(fs.readFileSync(file, "utf8")).providers[0]
+  }
+  assert.equal(sync(1, 1).priceRate, 1)
+  const mixed = sync(0.5, 1.5)
+  assert.equal(mixed.priceRate, undefined)
+  assert.deepEqual(mixed.keyPriceRates, { [magpieKeyId(GROUP_ONE.key)]: 0.5, [magpieKeyId(GROUP_TWO.key)]: 1.5 })
+  assert.equal(sync(0.8, 1.5).keyPriceRates[magpieKeyId(GROUP_ONE.key)], 0.8)
+  const uniform = sync(2, 2)
+  assert.equal(uniform.keyPriceRates, undefined)
+  assert.equal(uniform.priceRate, 2)
+})
+
 test("sync updates a positive recharge rate and removes it when the setting returns to the default", (t) => {
   const { configDir, file, spec } = fixture(t)
   const key = { ...GROUP_ONE, rateMultiplier: 0.5 }

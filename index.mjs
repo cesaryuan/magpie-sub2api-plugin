@@ -466,11 +466,10 @@ async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
 
 async function runPanelSync(auth, opts) {
   let persistedAuth = auth
-  let rotated = null, list
+  let list
   // Persist single-use refresh-token rotations immediately so concurrent callers
   // or a mid-sync timeout/restart never leave an already-consumed token on disk.
   const persistRotation = async (next) => {
-    rotated = next
     persistedAuth = await saveRotatedCredentials(persistedAuth, next, opts.save)
   }
   try {
@@ -479,9 +478,9 @@ async function runPanelSync(auth, opts) {
       reload: opts.reload,
       save: persistRotation,
     })
-  } catch (error) {
-    await saveRotatedCredentials(persistedAuth, rotated, opts.save)
-    throw error
+  } catch {
+    // A failed list read can follow a successful rotation; metadata writes need the new session.
+    return { keys: savedApiKeys(persistedAuth), auth: persistedAuth, authoritative: false }
   }
   const keys = Array.isArray(list.keys) ? list.keys : []
   const partial = list.valid !== true || keys.some((key) => !key.usable && !explicitlyUnusable(key))
@@ -501,7 +500,7 @@ async function runPanelSync(auth, opts) {
   const selected = selectSyncedKey(usable, persistedAuth)
   const effective = cappedKeys(usable, selected?.id)
   const invalidateRoutes = routeKeySignature(savedApiKeys(persistedAuth)) !== routeKeySignature(effective)
-  const updated = syncedAuth(enriched.auth ?? rotated ?? list.auth ?? persistedAuth, effective, selected, invalidateRoutes)
+  const updated = syncedAuth(enriched.auth ?? persistedAuth, effective, selected, invalidateRoutes)
   if (invalidateRoutes) routeCache.delete(accountFingerprint(auth))
   if (authSyncChanged(persistedAuth, updated)) {
     try { await opts.save?.(updated) } catch {}
@@ -523,13 +522,7 @@ async function syncPanelKeys(auth, opts) {
       return result
     }
   }
-  const promise = (async () => {
-    try {
-      return await runPanelSync(auth, opts)
-    } catch {
-      return { keys: savedApiKeys(auth), auth, authoritative: false }
-    }
-  })()
+  const promise = runPanelSync(auth, opts)
   flights.set(identity, { signature, promise })
   try {
     return await promise
@@ -989,7 +982,9 @@ async function fetchModelListForKey(site, key, { signal, timeoutMs = 8_000, pref
     return Array.isArray(items) ? items : []
   } catch (error) {
     if (signal?.aborted) throw error
-    throw firstError ?? error
+    // A relay can support only Gemini. Report a failing Gemini page once the OpenAI endpoint was ruled out.
+    if (firstError && firstError.status !== 404 && firstError.status !== 405) throw firstError
+    throw error
   }
 }
 
@@ -1873,76 +1868,72 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 }
 
 /** Discover chat picks, OpenAI Images API models, and pure Gemini image groups for native cards. */
-async function fetchNativeModels(site, keys, mode, { signal, includeChat = true, priorGeminiImageGroups = null } = {}) {
+async function fetchNativeModels(site, keys, mode, { signal, includeChat = true, priorGeminiImageGroups = null, protocol = "auto" } = {}) {
   const groups = [...groupKeys(keys)]
   const priorGemini = priorGeminiImageGroups instanceof Set
     ? priorGeminiImageGroups
     : new Set(Array.isArray(priorGeminiImageGroups) ? priorGeminiImageGroups : [])
   const entries = groups.map(([groupKey, members]) => {
     const openAIStatus = openAIImageGroupStatus(members)
-    const geminiStatus = geminiImageGroupStatus(members)
+    const geminiStatus = geminiImageGroupStatus(members, protocol)
     return {
       groupKey,
       members,
       images: openAIStatus === true,
       gemini: geminiStatus === true,
-      geminiStatus,
+      keepPriorGemini: geminiStatus === undefined && priorGemini.has(groupKey),
     }
   })
-  const toFetch = entries.filter(({ images, gemini }) => includeChat || images || gemini)
+  const toFetch = entries.filter(({ images, gemini, keepPriorGemini }) => !keepPriorGemini && (includeChat || images || gemini))
+    .flatMap(({ members, gemini }) => members.map((key) => ({ key, gemini })))
   const timeout = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(10_000) : undefined
   const effSignal = timeout && signal ? AbortSignal.any([signal, timeout]) : signal ?? timeout
   const modelsByTarget = new Map()
   const imageModelsByTarget = new Map()
   const geminiImageGroups = new Set()
-  const geminiImageItemsByGroup = new Map()
-  // Preserve prior Gemini image group classification when platform metadata is transiently missing.
-  for (const { groupKey, geminiStatus } of entries) {
-    if (geminiStatus === undefined && priorGemini.has(groupKey)) geminiImageGroups.add(groupKey)
-  }
+  const geminiImageItemsByKey = new Map()
+  const itemsByKey = new Map()
   let cursor = 0
-  /** Read each group's catalog once for chat picks, OpenAI image routes, and Gemini image group detection. */
+  /** Bound concurrent reads across all keys, including keys sharing a group. */
   const worker = async () => {
     for (;;) {
       const idx = cursor++
       if (idx >= toFetch.length) return
-      const { groupKey, members, images, gemini, geminiStatus } = toFetch[idx]
-      const chosen = members.find((k) => k?.key)
-      if (!chosen) continue
+      const { key, gemini } = toFetch[idx]
       try {
-        const items = await fetchModelListForKey(site, chosen, {
+        const items = await fetchModelListForKey(site, key, {
           signal: effSignal, timeoutMs: 6_000, preferGemini: gemini,
         })
-        if (!Array.isArray(items)) continue
-        const chat = new Set()
-        const image = new Set()
-        const geminiImageItems = []
-        for (const item of items) {
-          const id = typeof item?.id === "string" ? item.id.trim() : ""
-          if (!id) continue
-          if (gemini && isGeminiImageModel(item)) {
-            geminiImageItems.push(item)
-            continue
-          }
-          if (images && isImageOnlyModel(item)) image.add(id)
-          else if (isChatModelItem(item)) chat.add(id)
-        }
-        if (gemini && geminiImageItems.length > 0 && chat.size === 0) {
-          geminiImageGroups.add(groupKey)
-          geminiImageItemsByGroup.set(groupKey, geminiImageItems)
-          continue
-        }
-        if (includeChat && chat.size) modelsByTarget.set(groupKey, [...chat])
-        if (images) imageModelsByTarget.set(groupKey, [...image])
+        itemsByKey.set(key.id, items.filter((item) => typeof item?.id === "string" && item.id.trim()))
       } catch {
-        // An unreadable catalog leaves previously discovered image routes and Gemini image groups in place.
-        if (geminiStatus !== false && priorGemini.has(groupKey)) {
-          geminiImageGroups.add(groupKey)
-        }
+        // A missing result marks the group incomplete for migration and image-route removal.
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, toFetch.length) }, worker))
+  for (const { groupKey, members, images, gemini, keepPriorGemini } of entries) {
+    // The generic catalog may use a different protocol until the relay reports the platform again.
+    if (keepPriorGemini) {
+      geminiImageGroups.add(groupKey)
+      continue
+    }
+    const complete = members.every((key) => itemsByKey.has(key.id))
+    const catalogs = members.flatMap((key) => itemsByKey.get(key.id) ?? [])
+    const chat = new Set(catalogs.filter(isChatModelItem).map((item) => item.id.trim()))
+    const hasOtherImages = gemini && catalogs.some((item) => isImageOnlyModel(item) && !isGeminiImageModel(item))
+    if (gemini && !chat.size && !hasOtherImages && (complete ? catalogs.some(isGeminiImageModel) : priorGemini.has(groupKey))) {
+      geminiImageGroups.add(groupKey)
+      for (const key of members) {
+        const items = itemsByKey.get(key.id)
+        if (items) geminiImageItemsByKey.set(key.id, items.filter(isGeminiImageModel))
+      }
+    }
+    if (includeChat && chat.size) modelsByTarget.set(groupKey, [...chat])
+    if (images && complete) {
+      const ids = catalogs.filter(isImageOnlyModel).map((item) => item.id.trim())
+      imageModelsByTarget.set(groupKey, [...new Set(ids)])
+    }
+  }
   if (mode === "site") {
     const remainingGroups = entries.filter(({ groupKey }) => !geminiImageGroups.has(groupKey))
     const remainingKeys = remainingGroups.flatMap(({ members }) => members)
@@ -1958,7 +1949,7 @@ async function fetchNativeModels(site, keys, mode, { signal, includeChat = true,
       imageModelsByTarget.set("site", images)
     }
   }
-  return { modelsByTarget, imageModelsByTarget, geminiImageGroups, geminiImageItemsByGroup }
+  return { modelsByTarget, imageModelsByTarget, geminiImageGroups, geminiImageItemsByKey }
 }
 
 /** Run background sync only in the plugin host started by the listening Magpie gateway. */
@@ -2000,7 +1991,7 @@ function scheduleNativeSync(configDir, refresh, log, intervalMinutes) {
 }
 
 /** Build a plugin-mode companion auth entry scoped solely to Gemini image groups (no panel tokens). */
-function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups, displayName, itemsByGroup, priorAuth } = {}) {
+function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups, displayName, itemsByKey, priorAuth } = {}) {
   const usable = keys.filter((key) => key.usable && nonEmpty(key.key))
   const selected = usable[0]
   if (!selected) return null
@@ -2011,33 +2002,27 @@ function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups,
     ? displayName.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
     : ""
   const sources = []
-  if (itemsByGroup instanceof Map) {
-    for (const key of usable) {
-      const groupKey = key.groupId == null ? "ungrouped" : `group:${key.groupId}`
-      const items = itemsByGroup.get(groupKey)
-      if (!Array.isArray(items) || !items.length) continue
-      sources.push({
-        items,
-        npm: "@ai-sdk/google",
-        keyId: key.id,
-        ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
-        ...(key.groupName ? { groupName: key.groupName } : {}),
-        ...(key.rateMultiplier !== undefined ? { rateMultiplier: key.rateMultiplier } : {}),
-      })
+  const priorKeys = savedApiKeys(priorAuth)
+  const priorRoutes = Object.values(meta(priorAuth, "modelRoutes") ?? {})
+  for (const key of usable) {
+    let items = itemsByKey?.get(key.id)
+    // During a partial outage, reuse only models previously served by this same key and group.
+    if (!items && priorKeys.some((old) => old.key === key.key && sameId(old.id, key.id) && sameId(old.groupId, key.groupId))) {
+      items = priorRoutes.filter((route) => route?.keys?.includes(String(key.id)))
+        .map((route) => ({ id: route.id, type: "image" }))
     }
+    if (!items?.length) continue
+    sources.push({
+      items, npm: "@ai-sdk/google", keyId: key.id, groupId: key.groupId,
+      groupName: key.groupName, rateMultiplier: key.rateMultiplier,
+    })
   }
-  const computedRoutes = sources.length
+  const routes = sources.length
     ? catalogFromSources(sources, {
         apiUrl: apiBase(site),
         apiUrlForNpm: (npm) => apiUrlForProtocol(site, npm),
       }).routes
     : null
-  const priorRoutes = meta(priorAuth, "modelRoutes")
-  const routes = isObject(computedRoutes) && Object.keys(computedRoutes).length
-    ? computedRoutes
-    : isObject(priorRoutes) && Object.keys(priorRoutes).length
-      ? priorRoutes
-      : null
   const groupList = [...new Set(Array.isArray(groups) ? groups : [...(groups ?? [])])].sort()
   return {
     type: "api",

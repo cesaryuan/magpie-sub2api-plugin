@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
 import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue } from "./icon.mjs"
 import { formatRateMultiplier } from "./models.mjs"
@@ -129,6 +130,7 @@ export function createAccountSettings({
   function knownCardsFor(entries) {
     const groups = {}
     const topUpRates = {}
+    const managedRates = {}
     const imageModels = {}
     const geminiImageGroups = new Set()
     let geminiImagePlugin = ""
@@ -147,6 +149,7 @@ export function createAccountSettings({
           if (typeof rate === "number" && Number.isFinite(rate) && rate > 0) topUpRates[id] = rate
         }
       }
+      Object.assign(managedRates, saved.managedRates)
       for (const [id, models] of Object.entries(saved.imageModels ?? {})) {
         if (Array.isArray(models)) imageModels[id] = models.filter((model) => typeof model === "string" && model)
       }
@@ -162,6 +165,7 @@ export function createAccountSettings({
       ...(siteCard ? { site: siteCard } : {}),
       ...(Object.keys(groups).length ? { groups } : {}),
       ...(Object.keys(topUpRates).length ? { topUpRates } : {}),
+      ...(Object.keys(managedRates).length ? { managedRates } : {}),
       ...(Object.keys(imageModels).length ? { imageModels } : {}),
       ...(geminiImageGroups.size ? { geminiImageGroups: [...geminiImageGroups].sort() } : {}),
       ...(geminiImagePlugin ? { geminiImagePlugin } : {}),
@@ -949,8 +953,12 @@ export function createAccountSettings({
       try {
         discoveredModels = await fetchNativeModels(site, keysWithProtocol, mode, {
           signal, includeChat: nativeConfig.effective.modelSelection === "all", priorGeminiImageGroups,
+          protocol: meta(sessionAuth, "protocol") || "auto",
         })
-      } catch {}
+      } catch (error) {
+        // An interrupted discovery cannot safely retire or migrate existing cards.
+        throw new Error("无法读取模型目录，请稍后重新同步", { cause: error })
+      }
     }
 
     const detectedGeminiImageGroups = mode !== "plugin" && discoveredModels?.geminiImageGroups instanceof Set
@@ -974,7 +982,7 @@ export function createAccountSettings({
           slotId: slot.id,
           groups: activeGroups,
           displayName: companionLabel,
-          itemsByGroup: discoveredModels?.geminiImageItemsByGroup,
+          itemsByKey: discoveredModels?.geminiImageItemsByKey,
           priorAuth: existingCompanion?.auth,
         })
         if (companionAuth) {
@@ -1054,7 +1062,9 @@ export function createAccountSettings({
     const touched = [...new Set([targetKey, ...(companion ? [companion.key] : []), ...old.map((entry) => entry.key)])]
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),
-      account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName), saveSession: !source,
+      account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName),
+      // Legacy cards may need only a session write to establish their automatic rate history.
+      saveSession: !source || !isDeepStrictEqual(knownCards?.managedRates, plan.nativeCards.managedRates),
       ...(autoTopUpRate ? { autoTopUpRate } : {}),
       ...(companion ? { companion: { key: companion.key, auth: companion.auth, changed: companion.changed } } : {}),
       touched, snapshot: found.auths, next, targetKey, old,
@@ -1202,6 +1212,7 @@ export function createAccountSettings({
         const entry = await prepare({ account: id, mode }, { automatic: true })
         const hasChanges = entry && (
           entry.plan.configChanged ||
+          entry.saveSession ||
           Boolean(entry.plan.imageSettings) ||
           Boolean(entry.companion?.changed) ||
           entry.old.length > 0

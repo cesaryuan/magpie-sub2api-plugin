@@ -558,6 +558,26 @@ test('concurrent expired accounts share one renewal and one key snapshot write',
   } finally { q.restore(); }
 });
 
+test('a failed key list followed by a successful model and site-name refresh saves the rotated session', async () => {
+  const writes = [];
+  const hooks = await pluginModule({ client: { auth: { set: ({ body }) => writes.push(body) } } }, { autoIcon: true });
+  const auth = panelAuth({ key: MODEL_KEY }, { site: SITE + '/rotation-outage', expiresAt: PAST });
+  const q = mockFetch(
+    envelope({ access_token: NEW_ACCESS, refresh_token: NEW_REFRESH, expires_in: 3600 }),
+    rejection(503, {}), list([{ id: 'cached-key-model' }]),
+    envelope({ site_name: 'Fixture Relay' }),
+  );
+  try {
+    const models = await hooks.provider.models({}, { auth });
+    assert.deepEqual(Object.keys(models), ['cached-key-model']);
+    const saved = writes.at(-1);
+    assert.equal(saved.metadata.siteName, 'Fixture Relay');
+    assert.equal(saved.metadata.refreshToken, NEW_REFRESH);
+    assert.equal(saved.metadata.accessToken, NEW_ACCESS);
+    assert.equal(saved.key, MODEL_KEY);
+  } finally { q.restore(); }
+});
+
 test('runPanelSync retains rotated tokens when /groups/available fails after a token refresh', async () => {
   const saves = [];
   const value = await pluginModule(

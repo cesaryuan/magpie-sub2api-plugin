@@ -39,6 +39,24 @@ function modelList(items) {
   });
 }
 
+test('Gemini discovery follows opaque cursors and rejects incomplete catalogs', async (t) => {
+  const auth = { type: 'api', key: KEY_GEMINI, metadata: { site: SITE, apiPlatform: 'gemini' } };
+  const hooks = await pluginModule.default({}, { autoIcon: false });
+  const cursor = 'next+/=&?';
+  let repeat = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/models') return Response.json({}, { status: 404 });
+    assert.equal(init.headers['x-goog-api-key'], KEY_GEMINI);
+    if (!url.search) return Response.json({ models: [{ name: 'models/gemini-first' }], nextPageToken: cursor });
+    assert.equal(url.searchParams.get('pageToken'), cursor);
+    return Response.json({ models: [{ name: 'models/gemini-second' }], ...(repeat ? { nextPageToken: cursor } : {}) });
+  });
+  assert.deepEqual(Object.keys(await hooks.provider.models({}, { auth })), ['gemini-first', 'gemini-second']);
+  repeat = true;
+  await assert.rejects(hooks.provider.models({}, { auth }), /返回格式无效/);
+});
+
 test('protocolNpm and nativeProtocols support gemini, antigravity hybrid routing, explicit overrides, and safe unknown fallback', () => {
   const { protocolNpm, nativeProtocol, nativeProtocols } = pluginInternals;
 

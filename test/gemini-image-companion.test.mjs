@@ -365,6 +365,21 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   assert.equal(outageSync.companion.changed, false)
   assert.equal(outageSync.plan.configChanged, false)
 
+  // Missing platform data falls back to chat in auto mode. Keep the working companion during the outage.
+  liveKeys = [keyOpenAI, keyChat, { ...keyBanana, platform: "" }]
+  const missingPlatform = await accountSettings.prepare({ account: ACCOUNT_ID, mode: "group" }, { automatic: true })
+  assert.ok(missingPlatform.companion)
+  assert.deepEqual(missingPlatform.changes.deleted, [])
+  assert.deepEqual({ ...missingPlatform.companion.auth.metadata.modelRoutes }, companionAuth.metadata.modelRoutes)
+
+  // A second key can serve chat models in the same nominally image-only Gemini group.
+  bananaEndpointMode = "v1-ok"
+  liveKeys = [keyBanana, { ...keyChat, groupId: keyBanana.groupId }, keyOpenAI]
+  const mixedGroup = await accountSettings.prepare({ account: ACCOUNT_ID, mode: "group" })
+  assert.equal(mixedGroup.companion, undefined)
+  const mixedCard = mixedGroup.plan.data.providers.find((card) => card.id === mixedGroup.plan.nativeCards.groups["group:111"])
+  assert.deepEqual(new Set([mixedCard.key, ...mixedCard.keys.map((entry) => entry.key)]), new Set([keyBanana.key, keyChat.key]))
+
   // 5. Removing the Gemini image group cleans up the companion plugin entry and its providers.json record
   bananaEndpointMode = "v1-ok"
   liveKeys = [keyChat, keyOpenAI]
@@ -379,6 +394,37 @@ test("native group mode migrates Gemini image groups to a companion plugin provi
   assert.equal(beforeConfig.provider[SLOT_ID].name, "码愿")
   const afterRemoveProviders = JSON.parse(fs.readFileSync(providersFile, "utf8")).providers
   assert.equal(afterRemoveProviders.some((p) => p.id === SLOT_ID), false)
+})
+
+test("a Gemini group migrates after every key is read and routes disjoint image models to the serving key", async (t) => {
+  const keys = [1, 2].map((id) => makeKey({ id, key: "fixture-" + id, groupId: 12, platform: "gemini", protocol: "gemini" }))
+  let secondAvailable = false
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const req = input instanceof Request ? input : new Request(input, init)
+    const url = new URL(req.url)
+    if (url.pathname.endsWith(":generateContent")) {
+      return Response.json({ key: req.headers.get("x-goog-api-key"), model: url.pathname })
+    }
+    const first = req.headers.get("authorization") === "Bearer fixture-1"
+    if (!first && !secondAvailable) return Response.json({}, { status: 503 })
+    const id = first ? "gemini-3-pro-image" : "gemini-3.1-flash-image"
+    return Response.json({ object: "list", data: [{ id }] })
+  })
+  const partial = await pluginInternals.fetchNativeModels(SITE, keys, "group")
+  assert.equal(partial.geminiImageGroups.size, 0)
+  secondAvailable = true
+  const complete = await pluginInternals.fetchNativeModels(SITE, keys, "group")
+  assert.deepEqual([...complete.geminiImageGroups], ["group:12"])
+  const auth = pluginInternals.makeGeminiImageCompanionAuth({ metadata: { site: SITE } }, keys, EMAIL, {
+    mode: "group", groups: complete.geminiImageGroups, itemsByKey: complete.geminiImageItemsByKey,
+  })
+  const hooks = await Sub2APIPlugin({}, { autoIcon: false })
+  const loader = await hooks.auth.loader(() => auth)
+  const model = "gemini-3.1-flash-image"
+  const routeId = Object.keys(auth.metadata.modelRoutes).find((id) => id.endsWith("/" + model))
+  const reply = await loader.fetch(SITE + "/v1/models/" + routeId + ":generateContent", { method: "POST", body: "{}" })
+  assert.equal(reply.status, 200)
+  assert.deepEqual(await reply.json(), { key: keys[1].key, model: new URL(SITE).pathname.replace(/\/$/, "") + "/v1beta/models/" + model + ":generateContent" })
 })
 
 test("native site mode splits Gemini image group to companion plugin (-plugin on ID overlap) and cleans up on disable/delete", async (t) => {

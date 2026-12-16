@@ -88,74 +88,53 @@ function resolveAutoRates(mode, members, resolvedConfig, topUpRate) {
   return { autoPriceRate: null, autoKeyPriceRates: null, rawGroupRate: null, rawKeyRates }
 }
 
-/** Sync auto-derived group/key rates onto a native Magpie provider without overriding user manual edits. */
-function syncAutoRatesOnProvider(provider, { isNew, resolvedConfig, autoRates, priorTopUpRate, activeKeyIds }) {
-  if (provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
-    const nextMap = {}
-    for (const [kid, val] of Object.entries(provider.keyPriceRates)) {
-      if (activeKeyIds.has(kid)) nextMap[kid] = val
-    }
-    if (Object.keys(nextMap).length) provider.keyPriceRates = nextMap
-    else delete provider.keyPriceRates
+/** Reconcile one automatic rate with its last saved value, preserving edits in Magpie. */
+function syncPriceField(fields, field, desired, previous, keepMissing) {
+  const current = fields[field]
+  if (current != null && current !== previous) return undefined
+  if (desired != null) {
+    fields[field] = desired
+    return desired
   }
+  if (keepMissing) return current
+  delete fields[field]
+  return undefined
+}
 
-  const nextTopUpRate = typeof provider.topUpRate === "number" && provider.topUpRate > 0 ? provider.topUpRate : 0
-  const manualPriceRate = typeof resolvedConfig.effective.priceRate === "number" && resolvedConfig.effective.priceRate > 0
-  if (manualPriceRate || !autoRates) return
+/** Update automatic provider and per-key rates and record which values the next sync may replace. */
+function syncAutoRatesOnProvider(provider, members, mode, config, priorTopUpRate, previous, legacyGroupRate) {
+  const auto = resolveAutoRates(mode, members, config, provider.topUpRate || 0)
+  const manual = config.effective.priceRate > 0
+  const managed = {}
+  const keys = provider.keyPriceRates ?? {}
+  const currentKeys = {}
+  const ownedKeys = {}
+  for (const member of members) {
+    const id = magpieKeyId(member.key)
+    if (!id) continue
+    if (keys[id] != null) currentKeys[id] = keys[id]
+    // Older installations have no ownership record. Adopt a rate that agrees with the relay.
+    const legacyRate = mode === "site" && !priorTopUpRate ? auto.rawKeyRates[id] : undefined
+    const previousRate = previous ? previous.keyPriceRates?.[id] : legacyRate
+    const keepMissing = !manual && !provider.topUpRate && member.rateMultiplier == null
+    const rate = syncPriceField(currentKeys, id, auto.autoKeyPriceRates?.[id], previousRate, keepMissing)
+    if (rate != null) ownedKeys[id] = rate
+  }
+  if (Object.keys(currentKeys).length) provider.keyPriceRates = currentKeys
+  else delete provider.keyPriceRates
+  if (Object.keys(ownedKeys).length) managed.keyPriceRates = ownedKeys
 
-  if (isNew) {
-    if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
-    if (autoRates.autoKeyPriceRates) provider.keyPriceRates = { ...autoRates.autoKeyPriceRates }
-    return
+  if (manual) {
+    // An explicit plugin setting can later be cleared to resume automatic pricing.
+    managed.priceRate = provider.priceRate
+  } else {
+    const legacyRate = roundPriceRate((legacyGroupRate ?? auto.rawGroupRate) * (priorTopUpRate || 1))
+    const previousRate = previous ? previous.priceRate : legacyRate
+    const keepMissing = members.some((key) => key.rateMultiplier == null)
+    const rate = syncPriceField(provider, "priceRate", auto.autoPriceRate, previousRate, keepMissing)
+    if (rate != null) managed.priceRate = rate
   }
-
-  if (priorTopUpRate !== nextTopUpRate && nextTopUpRate > 0) {
-    if (priorTopUpRate === 0 && provider.keyPriceRates && typeof provider.keyPriceRates === "object") {
-      const nextMap = {}
-      for (const [kid, val] of Object.entries(provider.keyPriceRates)) {
-        if (autoRates.rawKeyRates[kid] !== val) nextMap[kid] = val
-      }
-      if (Object.keys(nextMap).length) provider.keyPriceRates = nextMap
-      else delete provider.keyPriceRates
-    }
-    // Recalculate an existing automatic rate when a positive recharge rate changes.
-    if (autoRates.rawGroupRate !== null &&
-        (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate * (priorTopUpRate || 1)))) {
-      if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
-      else delete provider.priceRate
-    }
-    return
-  }
-
-  if (priorTopUpRate > 0 && nextTopUpRate === 0) {
-    if (autoRates.rawGroupRate !== null && (!provider.priceRate || provider.priceRate === roundPriceRate(autoRates.rawGroupRate * priorTopUpRate))) {
-      if (autoRates.autoPriceRate !== null) provider.priceRate = autoRates.autoPriceRate
-      else delete provider.priceRate
-    }
-    if (autoRates.autoKeyPriceRates) {
-      const map = provider.keyPriceRates && typeof provider.keyPriceRates === "object" ? { ...provider.keyPriceRates } : {}
-      for (const [kid, rate] of Object.entries(autoRates.autoKeyPriceRates)) {
-        if (!Object.prototype.hasOwnProperty.call(map, kid)) map[kid] = rate
-      }
-      if (Object.keys(map).length) provider.keyPriceRates = map
-    }
-    return
-  }
-
-  if (autoRates.autoPriceRate !== null && !provider.priceRate && !provider.keyPriceRates) {
-    provider.priceRate = autoRates.autoPriceRate
-  }
-  if (autoRates.autoKeyPriceRates) {
-    const map = provider.keyPriceRates && typeof provider.keyPriceRates === "object" ? { ...provider.keyPriceRates } : {}
-    let changed = false
-    for (const [kid, rate] of Object.entries(autoRates.autoKeyPriceRates)) {
-      if (!Object.prototype.hasOwnProperty.call(map, kid)) {
-        map[kid] = rate
-        changed = true
-      }
-    }
-    if (changed && Object.keys(map).length) provider.keyPriceRates = map
-  }
+  return managed
 }
 
 /** Sanitize a provider ID segment into Magpie's safe slug alphabet. */
@@ -347,13 +326,18 @@ export function openAIImageGroupStatus(keys) {
 }
 
 /** Check whether a grouped Gemini-only key set can be hosted as a Gemini image plugin provider. */
-export function geminiImageGroupStatus(keys) {
+export function geminiImageGroupStatus(keys, protocolChoice = "auto") {
   let known = keys.length > 0
   for (const key of keys) {
     if (key.groupId == null) return false
     const protos = keyProtocols(key)
-    if (protos.length !== 1 || protos[0] !== "gemini") return false
     const name = String(key.platform ?? "").trim().toLowerCase()
+    // The auto-mode chat fallback carries no platform evidence when the relay omits that field.
+    if (!name && protocolChoice === "auto" && protos.length === 1 && protos[0] === "chat") {
+      known = false
+      continue
+    }
+    if (protos.length !== 1 || protos[0] !== "gemini") return false
     if (name && !name.includes("gemini") && !name.includes("google")) return false
     if (!name) known = false
   }
@@ -396,6 +380,14 @@ function groupTemplateVars(siteName, group, members, identity) {
 /** Build the display name for a native provider using the resolved name template. */
 function targetCardName(template, vars) {
   return renderNameTemplate(template, vars)
+}
+
+/** Recover a legacy group rate only when the card still has its generated name. */
+function rateFromGeneratedName(name, template, vars) {
+  if (!vars || !/\{rate\}/i.test(template)) return undefined
+  for (const [label] of String(name).matchAll(/\d+(?:\.\d+)?x/g)) {
+    if (targetCardName(template, { ...vars, rate: label }) === name) return Number(label.slice(0, -1))
+  }
 }
 
 /** Format an auto-generated key label with the upstream Key ID (#id) placed at the end. */
@@ -698,13 +690,15 @@ export function planNativeProviders({
       const legacyId = `${legacyGroupPrefix}${digest(group)}`
       const keySlugs = new Set(members.map((k) => sanitizeIdPart(k.id)).filter(Boolean))
       const fetchedModels = modelsByTarget instanceof Map ? modelsByTarget.get(group) : modelsByTarget?.[group]
+      const nameVars = groupTemplateVars(name, group, members, identity)
       targetList.push({
         targetKey: group,
         mode: "group",
         preferredId: shortId,
         legacyId,
         keySlugs,
-        name: targetCardName(nameTemplate, groupTemplateVars(name, group, members, identity)),
+        name: targetCardName(nameTemplate, nameVars),
+        nameVars,
         keys: members,
         fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
       })
@@ -726,6 +720,7 @@ export function planNativeProviders({
   const matchedRecords = new Set()
   const nextKnownGroups = {}
   const nextTopUpRates = {}
+  const managedRates = {}
   let nextKnownSite = ""
   const picture = inlineIcon(icon)
   let addedNative = false
@@ -749,6 +744,9 @@ export function planNativeProviders({
 
     let provider = record?.provider || null
     const isNew = !provider
+    const old = isNew ? null : structuredClone(provider)
+    const priorTopUpRate = old?.topUpRate || 0
+    const legacyGroupRate = rateFromGeneratedName(old?.name, nameTemplate, target.nameVars)
     const baseAPI = keyProtocols(target.keys[0])[0]
     const imageModels = openAIImageGroupStatus(target.keys) === false ? [] : imageModelsByTarget?.get(target.targetKey)
 
@@ -770,18 +768,11 @@ export function planNativeProviders({
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: true, fetchedModels: target.fetchedModels, site,
       })
-      const activeKeyIds = new Set(
-        [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
-      )
-      const autoRates = resolveAutoRates(target.mode, target.keys, resolvedConfig, provider.topUpRate || 0)
-      syncAutoRatesOnProvider(provider, { isNew: true, resolvedConfig, autoRates, priorTopUpRate: 0, activeKeyIds })
       data.providers.push(provider)
       changes.created.push(card(provider))
       addedNative = true
     } else {
       matchedRecords.add(record)
-      const old = structuredClone(provider)
-      const priorTopUpRate = typeof old.topUpRate === "number" && old.topUpRate > 0 ? old.topUpRate : 0
       // Seamlessly migrate un-renamed legacy GUID IDs to the new concise ID, keeping old ID in `was`.
       if (record.legacy && provider.id === target.legacyId) {
         const nextId = pickAvailableId(target.preferredId, data.providers, removedProviders, provider)
@@ -801,7 +792,8 @@ export function planNativeProviders({
         provider.icon = `file:${picture.name}`
         addedNative = true
       }
-      if (resolvedConfig.explicitKeys.has("nameTemplate")) {
+      const changedNamedRate = legacyGroupRate != null && target.nameVars?.rate && old.name !== target.name
+      if (resolvedConfig.explicitKeys.has("nameTemplate") || changedNamedRate) {
         const title = target.name.slice(0, 120)
         const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
         provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
@@ -814,17 +806,15 @@ export function planNativeProviders({
       applyNativeConfigToProvider(provider, resolvedConfig, {
         isNew: false, fetchedModels: target.fetchedModels, site, resetTopUpRate,
       })
-      const activeKeyIds = new Set(
-        [provider.key, ...(provider.keys ?? []).map((k) => k?.key)].map(magpieKeyId).filter(Boolean),
-      )
-      const autoRates = resolveAutoRates(target.mode, target.keys, resolvedConfig, provider.topUpRate || 0)
-      syncAutoRatesOnProvider(provider, { isNew: false, resolvedConfig, autoRates, priorTopUpRate, activeKeyIds })
-      if (Object.keys({ ...old, ...provider })
-        .some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
-        changes.updated.push(card(provider))
-      }
     }
 
+    const priorRates = knownCards?.managedRates?.[old?.id] ?? knownCards?.managedRates?.[record?.matchedId]
+    managedRates[provider.id] = syncAutoRatesOnProvider(
+      provider, target.keys, target.mode, resolvedConfig, priorTopUpRate, priorRates, legacyGroupRate,
+    )
+    if (old && Object.keys({ ...old, ...provider }).some((field) => JSON.stringify(old[field]) !== JSON.stringify(provider[field]))) {
+      changes.updated.push(card(provider))
+    }
     if (resolvedConfig.explicitKeys.has("topUpRate") && provider.topUpRate > 0) {
       nextTopUpRates[provider.id] = provider.topUpRate
     }
@@ -851,6 +841,8 @@ export function planNativeProviders({
     const keepCard = migrated ? false : (previousMode === mode ? !prune : !exclusive)
     planImages(provider, record, keepCard ? undefined : [])
     if (keepCard) {
+      const priorRates = knownCards?.managedRates?.[provider.id] ?? knownCards?.managedRates?.[record.matchedId]
+      if (priorRates) managedRates[provider.id] = priorRates
       const managedRate = knownCards?.topUpRates?.[provider.id] ?? knownCards?.topUpRates?.[record.matchedId]
       if (managedRate > 0) nextTopUpRates[provider.id] = managedRate
       if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
@@ -885,7 +877,7 @@ export function planNativeProviders({
       const autoRates = Array.isArray(pluginCard.keys) && pluginCard.keys.length
         ? resolveAutoRates("site", pluginCard.keys, resolvedConfig, topUpRate)
         : null
-      const desiredPriceRate = manualPriceRate ?? autoRates?.autoPriceRate ?? null
+      const desiredPriceRate = autoRates?.autoPriceRate ?? null
       const companionName = typeof pluginCard.name === "string" && pluginCard.name.trim()
         ? pluginCard.name.trim().slice(0, 120)
         : ""
@@ -899,8 +891,7 @@ export function planNativeProviders({
         const nextEntry = stored ? { ...stored } : { id }
         if (companionName) nextEntry.name = companionName
         if (resolvedConfig.effective.unlisted === true) nextEntry.unlisted = true
-        if (desiredPriceRate !== null) nextEntry.priceRate = desiredPriceRate
-        if (!stored && Object.keys(nextEntry).length > 1) {
+        if (!stored && (Object.keys(nextEntry).length > 1 || desiredPriceRate !== null || manualPriceRate !== null)) {
           data.providers.push(nextEntry)
           stored = nextEntry
           settingsChanged = true
@@ -917,12 +908,22 @@ export function planNativeProviders({
           if (resolvedConfig.effective.unlisted === true) stored.unlisted = true
           else delete stored.unlisted
         }
+        if (JSON.stringify(stored) !== prev) settingsChanged = true
+      }
+      if (stored) {
+        const oldPrice = stored.priceRate
+        const prior = knownCards?.managedRates?.[id]
+        const previous = prior ? prior.priceRate : desiredPriceRate
+        managedRates[id] = {}
         if (manualPriceRate !== null) {
           stored.priceRate = manualPriceRate
-        } else if (desiredPriceRate !== null && !stored.priceRate) {
-          stored.priceRate = desiredPriceRate
+          managedRates[id].priceRate = manualPriceRate
+        } else {
+          const keepMissing = pluginCard.keys?.some((key) => key.rateMultiplier == null)
+          const rate = syncPriceField(stored, "priceRate", desiredPriceRate, previous, keepMissing)
+          if (rate != null) managedRates[id].priceRate = rate
         }
-        if (JSON.stringify(stored) !== prev) settingsChanged = true
+        if (oldPrice !== stored.priceRate) settingsChanged = true
       }
     } else if (mode === "plugin" && stored && pluginCard.role === "destination") {
       for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
@@ -951,6 +952,7 @@ export function planNativeProviders({
   if (nextKnownSite) nativeCards.site = nextKnownSite
   if (Object.keys(nextKnownGroups).length) nativeCards.groups = nextKnownGroups
   if (Object.keys(nextTopUpRates).length) nativeCards.topUpRates = nextTopUpRates
+  if (Object.keys(managedRates).length) nativeCards.managedRates = managedRates
   const imageSettings = planImageSettings(configDir, imageTargets, changes, nativeCards)
 
   return {

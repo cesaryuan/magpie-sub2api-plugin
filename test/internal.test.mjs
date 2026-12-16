@@ -1394,6 +1394,31 @@ test('concurrent refresh calls share one single-use /auth/refresh and late stale
   assert.equal(refreshCount, 1);
 });
 
+test('cancelling the only waiter still saves the rotated browser session for the next balance check', async () => {
+  const auth = nestedAuth({ password: undefined, expiresAt: PAST });
+  const controller = new AbortController();
+  let started, release, recordSaved;
+  const refreshing = new Promise((resolve) => { started = resolve; });
+  const upstream = new Promise((resolve) => { release = resolve; });
+  const stored = new Promise((resolve) => { recordSaved = resolve; });
+  const session = ensureSession(auth, {
+    signal: controller.signal,
+    /** Hold the server response until the only caller has left. */
+    fetchImpl() { started(); return upstream; },
+    save: recordSaved,
+  });
+  await refreshing;
+  controller.abort();
+  await assert.rejects(session, { code: 'aborted' });
+  release(envelope({ access_token: NEW_TOKEN, refresh_token: NEW_REFRESH, expires_in: 3600 }));
+  const disk = await stored;
+  assert.equal(disk.metadata.refreshToken, NEW_REFRESH);
+  const freshProcess = queue(envelope({ email: EMAIL, balance: 12.5 }));
+  assert.equal((await usageOnce(disk, { fetchImpl: freshProcess.fetchImpl })).balance, '$12.50');
+  assert.equal(freshProcess.calls.length, 1);
+  assert.equal(freshProcess.calls[0].init.headers.authorization, 'Bearer ' + NEW_TOKEN);
+});
+
 test('renewSession recovers via reload both before refresh and after REFRESH_TOKEN_INVALID race', async () => {
   // Case 1: Disk already has a fresh token rotated by another process -> no /auth/refresh call at all.
   const stale = nestedAuth({ password: undefined, expiresAt: PAST });

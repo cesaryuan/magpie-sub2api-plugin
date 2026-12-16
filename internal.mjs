@@ -197,10 +197,30 @@ async function readBoundedBody(response, onError, controller) {
   }
   return { text: '', contentType };
 }
+/** Read the complete Gemini catalog before exposing it to routing or group migration. */
 export async function request(site, path, opts = {}) {
+  if (opts.format !== 'gemini') return requestPage(site, path, opts);
+  const scoped = { ...opts, signal: withBudget(opts.signal, opts.timeoutMs || DEFAULT_TIMEOUT) };
+  const models = [], seen = new Set();
+  let pageToken;
+  do {
+    const page = await requestPage(site, path, scoped, pageToken);
+    for (const model of page.models) models.push(model);
+    pageToken = page.nextPageToken;
+    if (pageToken != null && (typeof pageToken !== 'string' || seen.has(pageToken))) {
+      throw new ApiError('invalid_response', 'The server returned an invalid model page token.', { reason: 'malformed' });
+    }
+    seen.add(pageToken);
+  } while (pageToken);
+  return models;
+}
+
+/** Fetch one bounded response, encoding Gemini's opaque cursor as a query value. */
+async function requestPage(site, path, opts, pageToken) {
   const { url, base, prefix } = endpoint(site, path);
   if (opts.format !== undefined && !['openai', 'gemini', 'raw'].includes(opts.format)) throw new ApiError('invalid_format', 'The response format is not supported.', { reason: 'invalid_format' });
   url.search = querySuffix(opts.query);
+  if (pageToken) url.searchParams.set('pageToken', pageToken);
   const method = String(opts.method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new ApiError('invalid_method', 'The request method is not supported.', { reason: 'invalid_method' });
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
@@ -256,7 +276,7 @@ export async function request(site, path, opts = {}) {
       if (!Array.isArray(parsed.models)) {
         throw new ApiError('invalid_response', 'The server returned an invalid model list.', { status, reason: 'malformed' });
       }
-      return parsed.models
+      const models = parsed.models
         .map((entry) => {
           if (!isObject(entry)) return null;
           const rawName = nonEmpty(entry.name) ? entry.name.trim() : nonEmpty(entry.id) ? entry.id.trim() : '';
@@ -266,6 +286,7 @@ export async function request(site, path, opts = {}) {
           return { ...entry, id, name: display };
         })
         .filter(Boolean);
+      return { models, nextPageToken: parsed.nextPageToken };
     }
     if (opts.format === 'raw') {
       return parsed;
@@ -435,7 +456,7 @@ export async function loginWithToken(site, tokenInput, opts = {}) {
       const candidateRefresh = refreshToken || (parsed.singleToken ? accessToken : '');
       if (!candidateRefresh) throw authFailure(error);
       let refreshed;
-      try { refreshed = await refreshTokens(canonical, candidateRefresh, opts); } catch { throw authFailure(error); }
+      try { refreshed = await awaitWithSignal(refreshTokens(canonical, candidateRefresh, opts), opts.signal); } catch { throw authFailure(error); }
       accessToken = refreshed.accessToken;
       refreshToken = refreshed.refreshToken ?? candidateRefresh;
       expiresAt = refreshed.expiresAt;
@@ -443,7 +464,7 @@ export async function loginWithToken(site, tokenInput, opts = {}) {
     }
   } else {
     let refreshed;
-    try { refreshed = await refreshTokens(canonical, refreshToken, opts); } catch (error) { throw authFailure(error); }
+    try { refreshed = await awaitWithSignal(refreshTokens(canonical, refreshToken, opts), opts.signal); } catch (error) { throw authFailure(error); }
     accessToken = refreshed.accessToken;
     refreshToken = refreshed.refreshToken ?? refreshToken;
     expiresAt = refreshed.expiresAt;
@@ -519,12 +540,13 @@ function refreshStateFor(fetchImpl) {
   }
   return state;
 }
+/** Cancel the wait while still observing completion of the underlying operation. */
 function awaitWithSignal(promise, signal) {
   if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new ApiError('aborted', 'The request was cancelled.', { reason: 'aborted' }));
   return new Promise((resolve, reject) => {
     const onAbort = () => reject(new ApiError('aborted', 'The request was cancelled.', { reason: 'aborted' }));
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
       (error) => { signal.removeEventListener('abort', onAbort); reject(error); },
@@ -557,7 +579,7 @@ async function refreshTokens(site, refreshToken, opts) {
   const cached = readRotatedTokens(state, flightKey);
   if (cached) return cached;
   const existing = state?.flights.get(flightKey);
-  if (existing) return awaitWithSignal(existing, opts?.signal);
+  if (existing) return existing;
   // Keep an in-flight rotation decoupled from a single waiter's abort signal so
   // concurrent callers share one single-use refresh and never lose rotated tokens.
   const flight = (async () => {
@@ -577,7 +599,7 @@ async function refreshTokens(site, refreshToken, opts) {
   } else {
     flight.catch(() => {});
   }
-  return awaitWithSignal(flight, opts?.signal);
+  return flight;
 }
 async function loginInto(auth, creds, site, opts) {
   const record = await login(site, creds.email, creds.password, opts), metadata = record.metadata;
@@ -654,28 +676,38 @@ async function persist(save, auth) {
   if (typeof save !== 'function') return;
   try { await save(auth); } catch {}
 }
-export async function ensureSession(auth, opts = {}) {
-  const updated = await renewSession(auth, opts, false);
+/** Finish saving a single-use rotation even after the caller stops waiting for its request. */
+async function renewAndPersist(auth, opts, force) {
+  const updated = await renewSession(auth, opts, force);
   if (updated !== auth) await persist(opts.save, updated);
   return updated;
+}
+/** Acquire a session while letting the caller cancel its wait for a shared rotation. */
+export async function ensureSession(auth, opts = {}) {
+  return awaitWithSignal(renewAndPersist(auth, opts, false), opts.signal);
 }
 function requestAuth(auth, path, opts) {
   const creds = credentials(auth);
   return request(creds.site, path, { token: creds.accessToken, fetchImpl: opts.fetchImpl, signal: opts.signal, timeoutMs: opts.timeoutMs, method: opts.method, body: opts.body, query: opts.query, allowEmpty: opts.allowEmpty });
 }
+/** Send a cancellable panel request while letting an issued rotation finish saving. */
 export async function authenticatedRequest(auth, path, opts = {}) {
+  return awaitWithSignal(requestWithSession(auth, path, opts), opts.signal);
+}
+
+/** Finish any issued rotation before a failed catalog read can fall back to cached account data. */
+async function requestWithSession(auth, path, opts) {
   safePath(path);
-  let current = await ensureSession(auth, opts);
+  let current = await renewAndPersist(auth, opts, false);
   try { return { data: await requestAuth(current, path, opts), auth: current }; } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error;
     if (opts.noReplay === true) {
       throw new ApiError('session_expired', 'Sign-in expired while changing API keys; sign in again.', { status: 401, reason: 'unauthorized' });
     }
-    try { current = await renewSession(current, opts, true); } catch (renewError) {
+    try { current = await renewAndPersist(current, opts, true); } catch (renewError) {
       if (renewError instanceof ApiError && renewError.code === 'session_expired') throw renewError;
       throw authFailure(renewError);
     }
-    await persist(opts.save, current);
     try { return { data: await requestAuth(current, path, opts), auth: current }; } catch (retryError) {
       if (retryError instanceof ApiError && retryError.status === 401) throw new ApiError('session_expired', 'Sign-in is required.', { status: 401, reason: 'unauthorized' });
       throw retryError;
@@ -848,7 +880,7 @@ export async function readKeyList(auth, opts = {}) {
   const items = [];
   try {
     for (let page = 1; page <= KEYS_MAX_PAGES; page++) {
-      const result = await authenticatedRequest(current, KEYS_PATH, { ...scoped, query: { page, page_size: KEYS_PAGE_SIZE } });
+      const result = await requestWithSession(current, KEYS_PATH, { ...scoped, query: { page, page_size: KEYS_PAGE_SIZE } });
       current = result.auth;
       const meta = keysPage(result.data, page);
       if (!meta) throw new ApiError('keys_unsupported', 'Sub2API returned an unsupported key list.', { reason: 'keys_unsupported' });
@@ -905,7 +937,7 @@ function groupsError(error) {
 export async function readAvailableGroups(auth, opts = {}) {
   const signal = withBudget(opts.signal, GROUPS_BUDGET), scoped = { ...opts, signal };
   let result;
-  try { result = await authenticatedRequest(auth, GROUPS_PATH, scoped); } catch (error) { throw groupsError(error); }
+  try { result = await requestWithSession(auth, GROUPS_PATH, scoped); } catch (error) { throw groupsError(error); }
   const list = groupList(result.data);
   if (!list) throw new ApiError('groups_unsupported', 'Sub2API returned an unsupported group list.', { reason: 'groups_unsupported' });
   const byId = new Map();

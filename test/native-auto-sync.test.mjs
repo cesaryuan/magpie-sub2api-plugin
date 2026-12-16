@@ -111,6 +111,16 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   await timers.shift().run()
   assert.equal(providers().find((p) => p.id === "sub2api-auto-9").key, "")
 
+  // The next scheduled pass must recognize its own saved rate even on a renamed card.
+  const renamed = JSON.parse(fs.readFileSync(providersFile, "utf8"))
+  renamed.providers.find((p) => p.id === "sub2api-auto-1").name = "My models"
+  fs.writeFileSync(providersFile, JSON.stringify(renamed))
+  for (const item of items) item.group.rate_multiplier = 1.5
+  await timers.shift().run()
+  const repriced = providers().find((p) => p.id === "sub2api-auto-1")
+  assert.equal(repriced.priceRate, 1.5)
+  assert.equal(repriced.name, "My models")
+
   const requestsBeforeDisable = requestedSites.length
   await Sub2APIPlugin(input, options)
   await timers.shift().run()
