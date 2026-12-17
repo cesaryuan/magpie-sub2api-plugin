@@ -300,7 +300,7 @@ function setOrDeletePositiveNumber(provider, field, value, allowZero = false) {
  *   preserving manual edits the user made in Magpie for untouched fields.
  */
 export function applyNativeConfigToProvider(provider, { effective, explicitKeys }, {
-  isNew = false, fetchedModels = null, site = "", siteType = "sub2api", resetTopUpRate = false,
+  isNew = false, fetchedModels = null, site = "", siteType = "sub2api", quotaPerUnit = 500_000, resetTopUpRate = false,
 } = {}) {
   const shouldApply = (field) => isNew || explicitKeys.has(field)
 
@@ -335,7 +335,15 @@ export function applyNativeConfigToProvider(provider, { effective, explicitKeys 
     const customPath = typeof effective.balancePath === "string" ? effective.balancePath.trim() : ""
     if (customPath) {
       provider.balancePath = customPath
-    } else if (site && siteType !== "newapi") {
+    } else if (site && siteType === "newapi") {
+      try {
+        const unit = typeof quotaPerUnit === "number" && Number.isFinite(quotaPerUnit) && quotaPerUnit > 0 ? quotaPerUnit : 500_000
+        if (unit !== 500_000 || new URL(site).pathname !== "/") provider.balancePath = `$data.quota / ${unit}`
+        else delete provider.balancePath
+      } catch {
+        delete provider.balancePath
+      }
+    } else if (site) {
       try {
         if (new URL(site).pathname !== "/") provider.balancePath = "$remaining"
         else delete provider.balancePath

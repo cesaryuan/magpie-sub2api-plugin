@@ -9,8 +9,44 @@ const ENDPOINTS = { chat: "/v1", responses: "/v1", anthropic: "", gemini: "/v1be
 const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/x-icon": "ico", "image/svg+xml": "svg" }
 
 /** Build the default balance endpoint shared by generated cards and legacy card lookup. */
-function nativeBalanceUrl(site) {
-  return `${site}/v1/usage`
+function nativeBalanceUrl(site, siteType = "sub2api") {
+  return siteType === "newapi" ? `${site}/api/user/self` : `${site}/v1/usage`
+}
+
+/** Configure New API /api/user/self balance token (and legacy New-Api-User header) without overwriting manual edits. */
+function applyNewApiBalanceAuth(provider, { site, balanceToken, balanceUserId, quotaPerUnit = 500_000, isNew = false, previousToken = "" }) {
+  const token = typeof balanceToken === "string" ? balanceToken.trim() : ""
+  if (!token) return
+  const expectedUrl = nativeBalanceUrl(site, "newapi")
+  const unit = typeof quotaPerUnit === "number" && Number.isFinite(quotaPerUnit) && quotaPerUnit > 0 ? quotaPerUnit : 500_000
+  let hasPrefix = false
+  try { hasPrefix = new URL(site).pathname !== "/" } catch {}
+  const needsExplicitPath = unit !== 500_000 || hasPrefix
+
+  if (isNew || !provider.balanceURL) {
+    provider.balanceURL = expectedUrl
+    provider.balanceToken = token
+    if (needsExplicitPath && !provider.balancePath) {
+      provider.balancePath = `$data.quota / ${unit}`
+    }
+  } else if (provider.balanceURL === expectedUrl) {
+    if (!provider.balanceToken || (previousToken && provider.balanceToken === previousToken)) {
+      provider.balanceToken = token
+    }
+  }
+
+  // Legacy non-nap_ New API access tokens require the New-Api-User header on /api/user/self.
+  const uid = balanceUserId != null && /^\d{1,15}$/.test(String(balanceUserId).trim()) ? String(balanceUserId).trim() : ""
+  if (uid && !token.startsWith("nap_") && provider.balanceURL === expectedUrl && provider.balanceToken === token) {
+    const headers = provider.headers && typeof provider.headers === "object" && !Array.isArray(provider.headers)
+      ? { ...provider.headers }
+      : {}
+    const hasUserHeader = Object.keys(headers).some((key) => key.toLowerCase() === "new-api-user")
+    if (!hasUserHeader) {
+      headers["New-Api-User"] = uid
+      provider.headers = headers
+    }
+  }
 }
 
 /** Hash stable source identifiers without putting account names in provider IDs. */
@@ -663,7 +699,8 @@ function planImageSettings(configDir, targets, changes, nativeCards) {
 
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
-  configDir, site, siteType = "sub2api", identity, name, icon, keys, mode, prune = false, applyConfig = false, exclusive = false, pluginCards = [],
+  configDir, site, siteType = "sub2api", balanceToken = "", balanceUserId = null, quotaPerUnit = 500_000,
+  identity, name, icon, keys, mode, prune = false, applyConfig = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
   nativeConfig = null, modelsByTarget = null, imageModelsByTarget = null, allowUntracked = true,
   migratedGroups = null, migratedKeySlugs = null,
@@ -797,8 +834,11 @@ export function planNativeProviders({
       }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
-        isNew: true, fetchedModels: target.fetchedModels, site, siteType,
+        isNew: true, fetchedModels: target.fetchedModels, site, siteType, quotaPerUnit,
       })
+      if (siteType === "newapi") {
+        applyNewApiBalanceAuth(provider, { site, balanceToken, balanceUserId, quotaPerUnit, isNew: true })
+      }
       data.providers.push(provider)
       changes.created.push(card(provider))
       addedNative = true
@@ -836,8 +876,11 @@ export function planNativeProviders({
           priorTopUpRate === previousManagedRate || resolvedConfig.resetTopUpRates?.includes(priorTopUpRate)
         )
         applyNativeConfigToProvider(provider, resolvedConfig, {
-          isNew: false, fetchedModels: target.fetchedModels, site, siteType, resetTopUpRate,
+          isNew: false, fetchedModels: target.fetchedModels, site, siteType, quotaPerUnit, resetTopUpRate,
         })
+      }
+      if (siteType === "newapi") {
+        applyNewApiBalanceAuth(provider, { site, balanceToken, balanceUserId, quotaPerUnit, isNew: false })
       }
     }
 
@@ -1082,6 +1125,30 @@ function restoreConfig({ file, bytes }, written, label) {
   } else {
     commitConfig(file, written, bytes, label)
   }
+}
+
+/** Update balanceToken on existing New API native cards after reauth without altering other card settings. */
+export function syncNativeBalanceToken({
+  configDir, site, identity, balanceToken, previousToken = "", balanceUserId = null, quotaPerUnit = 500_000,
+  slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null, allowUntracked = true,
+}) {
+  const token = typeof balanceToken === "string" ? balanceToken.trim() : ""
+  if (!token) return false
+  const file = configFile(configDir, "providers.json")
+  const { bytes, data } = providerSnapshot(file)
+  const before = JSON.stringify(data)
+  const { records } = nativeRecords(data, site, identity, {
+    verify: false, slotId, slotPinned, knownCards, otherKnownIds, otherBaseIds, allowUntracked,
+  })
+  if (!records.length) return false
+  for (const { provider } of records) {
+    applyNewApiBalanceAuth(provider, { site, balanceToken: token, previousToken, balanceUserId, quotaPerUnit, isNew: false })
+  }
+  if (JSON.stringify(data) === before) return false
+  const next = Buffer.from(JSON.stringify(data, null, 2) + "\n")
+  if (bytes?.equals(next)) return false
+  commitConfig(file, bytes, next)
+  return true
 }
 
 /** Undo both configuration writes if a later account update fails. */

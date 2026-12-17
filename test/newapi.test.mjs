@@ -442,13 +442,16 @@ test('plugin mode and native group mode work end-to-end with New API access toke
     assert.equal(gptCard.responses, `${SITE}/v1`);
     assert.equal(gptCard.chat, `${SITE}/v1`);
     assert.equal(gptCard.priceRate, 0.07);
-    assert.equal(gptCard.balanceURL, undefined);
+    assert.equal(gptCard.balanceURL, `${SITE}/api/user/self`);
+    assert.equal(gptCard.balanceToken, PAT);
     assert.equal(gptCard.balancePath, undefined);
+    assert.equal(gptCard.headers, undefined);
     assert.ok(claudeCard);
     assert.equal(claudeCard.baseAPI, 'anthropic');
     assert.equal(claudeCard.anthropic, SITE);
     assert.equal(claudeCard.priceRate, 1.3);
-    assert.equal(claudeCard.balanceURL, undefined);
+    assert.equal(claudeCard.balanceURL, `${SITE}/api/user/self`);
+    assert.equal(claudeCard.balanceToken, PAT);
 
     const listed = settings.list();
     assert.equal(listed.accounts.length, 1);
@@ -459,13 +462,70 @@ test('plugin mode and native group mode work end-to-end with New API access toke
     const bal = await settings.balances({ account: listed.accounts[0].id, force: true });
     assert.equal(bal.balances[listed.accounts[0].id].balance, '$32.53');
 
-    // Reauth with method: 'newapi'
-    const reauthed = await settings.reauth({ account: listed.accounts[0].id, method: 'newapi', token: PAT });
+    // Reauth with a rotated New API token updates balanceToken on existing native cards
+    const NEW_PAT = 'nap_rotatedAccessToken9876543210fedcba';
+    const reauthed = await settings.reauth({ account: listed.accounts[0].id, method: 'newapi', token: NEW_PAT });
     assert.equal(reauthed.ok, true);
     assert.equal(reauthed.authMethod, 'newapi');
+    const updatedProviders = JSON.parse(fs.readFileSync(path.join(dir, 'providers.json'), 'utf8')).providers;
+    assert.equal(updatedProviders.find((p) => p.key === `sk-${RAW_KEY_GPT}`).balanceToken, NEW_PAT);
+    assert.equal(updatedProviders.find((p) => p.key === `sk-${RAW_KEY_CLAUDE}`).balanceToken, NEW_PAT);
   } finally {
     q.restore();
   }
+});
+
+test('legacy non-nap_ New API tokens also populate New-Api-User header and custom quota_per_unit balancePath on native cards', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'newapi-legacy-bal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { planNativeProviders, applyNativeProviders } = await import('../native-providers.mjs');
+  const legacyToken = 'legacy32characcesstoken000000000';
+  const plan = planNativeProviders({
+    configDir: dir,
+    site: SITE,
+    siteType: 'newapi',
+    balanceToken: legacyToken,
+    balanceUserId: 42,
+    quotaPerUnit: 100_000,
+    identity: 'alice@example.test',
+    name: 'Legacy Relay',
+    icon: '',
+    keys: [{ id: 1, key: `sk-${RAW_KEY_GPT}`, name: 'k1', groupId: 'gptplus', groupName: 'gptplus', protocol: 'responses', protocols: ['responses', 'chat'] }],
+    mode: 'group',
+  });
+  applyNativeProviders(dir, plan);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, 'providers.json'), 'utf8')).providers[0];
+  assert.equal(saved.balanceURL, `${SITE}/api/user/self`);
+  assert.equal(saved.balanceToken, legacyToken);
+  assert.equal(saved.balancePath, '$data.quota / 100000');
+  assert.deepEqual(saved.headers, { 'New-Api-User': '42' });
+
+  // Existing card that previously lacked balanceURL/balanceToken gets backfilled on sync
+  delete saved.balanceURL;
+  delete saved.balanceToken;
+  delete saved.balancePath;
+  delete saved.headers;
+  fs.writeFileSync(path.join(dir, 'providers.json'), JSON.stringify({ providers: [saved] }, null, 2));
+  const resync = planNativeProviders({
+    configDir: dir,
+    site: SITE,
+    siteType: 'newapi',
+    balanceToken: PAT,
+    balanceUserId: 42,
+    quotaPerUnit: 500_000,
+    identity: 'alice@example.test',
+    name: 'Legacy Relay',
+    icon: '',
+    keys: [{ id: 1, key: `sk-${RAW_KEY_GPT}`, name: 'k1', groupId: 'gptplus', groupName: 'gptplus', protocol: 'responses', protocols: ['responses', 'chat'] }],
+    mode: 'group',
+    knownCards: plan.nativeCards,
+  });
+  applyNativeProviders(dir, resync);
+  const upgraded = JSON.parse(fs.readFileSync(path.join(dir, 'providers.json'), 'utf8')).providers[0];
+  assert.equal(upgraded.balanceURL, `${SITE}/api/user/self`);
+  assert.equal(upgraded.balanceToken, PAT);
+  assert.equal(upgraded.balancePath, undefined);
+  assert.equal(upgraded.headers, undefined);
 });
 
 test('UI helpers and resolveKeysPageUrl handle New API tokens and /console/token URLs', () => {

@@ -7,7 +7,7 @@ import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue
 import { formatRateMultiplier } from "./models.mjs"
 import {
   applyNativeProviders, existingNativeModes, existingNativeProviderIds, nativeBaseId, planNativeProviders,
-  restoreNativeProviders, verifyNativePlan,
+  restoreNativeProviders, syncNativeBalanceToken, verifyNativePlan,
 } from "./native-providers.mjs"
 import { renderNameTemplate, resolveNativeConfig } from "./native-config.mjs"
 
@@ -1052,8 +1052,12 @@ export function createAccountSettings({
 
     const shouldApplyConfig = !automatic && applyConfig === true
     const siteType = meta(sessionAuth, "siteType") === "newapi" ? "newapi" : "sub2api"
+    const balanceToken = siteType === "newapi" ? (meta(sessionAuth, "accessToken") || "") : ""
+    const balanceUserId = siteType === "newapi" ? (meta(sessionAuth, "userId") ?? null) : null
+    const quotaPerUnit = siteType === "newapi" ? meta(sessionAuth, "quotaPerUnit") : undefined
     const plan = planNativeProviders({
-      configDir: dir, site, siteType, identity: email.toLowerCase(), name, icon,
+      configDir: dir, site, siteType, balanceToken, balanceUserId, quotaPerUnit,
+      identity: email.toLowerCase(), name, icon,
       keys: nativeKeys,
       mode, prune: prune === true, applyConfig: shouldApplyConfig, exclusive: true, pluginCards: cards,
       ...lookupOpts, nativeConfig, ...discoveredModels,
@@ -1177,6 +1181,7 @@ export function createAccountSettings({
       if (!targets.length) {
         throw new Error("该账号当前无可更新的登录会话，请重新登录")
       }
+      const previousToken = meta(primaryEntry(live.entries)?.auth, "accessToken") || ""
       const undo = []
       try {
         for (const entry of targets) {
@@ -1203,6 +1208,31 @@ export function createAccountSettings({
           try { await revert() } catch {}
         }
         throw error
+      }
+      if (method === "newapi" && typeof freshMeta.accessToken === "string" && freshMeta.accessToken) {
+        try {
+          const assignments = assignSlots(latest.accounts)
+          const assignedSlot = assignments.byAccount.get(selected) || null
+          const primary = primaryEntry(live.entries)
+          const { effectiveSlotId } = assignedSlot
+            ? { effectiveSlotId: assignedSlot.id }
+            : effectiveSlotFor(site, primary.auth, primary.archived ? "" : primary.provider, { accountId: selected, bySlot: assignments.bySlot })
+          syncNativeBalanceToken({
+            configDir: dir,
+            site,
+            identity: live.email.toLowerCase(),
+            balanceToken: freshMeta.accessToken,
+            previousToken,
+            balanceUserId: freshMeta.userId ?? null,
+            quotaPerUnit: freshMeta.quotaPerUnit,
+            slotId: effectiveSlotId,
+            slotPinned: Boolean(assignedSlot?.site),
+            knownCards: knownCardsFor(live.entries),
+            otherKnownIds: otherKnownIdsFor(latest.accounts, selected),
+            otherBaseIds: otherSlotBaseIdsFor(site, effectiveSlotId),
+            allowUntracked: allowUntrackedCards(live.entries),
+          })
+        } catch {}
       }
       balanceCache.delete(selected)
       return { ok: true, account: selected, authMethod: method }
