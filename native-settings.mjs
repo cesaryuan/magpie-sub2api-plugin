@@ -38,9 +38,10 @@ async function readInput(request) {
   }
 }
 
-/** Resolve the validated Sub2API API keys management URL for a configured site. */
-export function resolveKeysPageUrl(site) {
-  return `${normalizeSite(site)}/keys`
+/** Resolve the validated API keys management URL for a configured Sub2API or New API site. */
+export function resolveKeysPageUrl(site, siteType = "sub2api") {
+  const base = normalizeSite(site)
+  return siteType === "newapi" ? `${base}/console/token` : `${base}/keys`
 }
 
 /** Choose the OS-native detached command to open an external URL without a shell. */
@@ -147,7 +148,7 @@ export function createNativeSettings({ key, expires, list, siteMetaList, balance
         return json(200, await siteRechargeRate({ site, slot, ...(timeoutMs ? { timeoutMs } : {}) }))
       }
       if (route === "/api/open-url") {
-        const url = resolveKeysPageUrl(input?.site)
+        const url = resolveKeysPageUrl(input?.site, input?.siteType)
         try {
           await openUrl(url)
         } catch (err) {

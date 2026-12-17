@@ -188,7 +188,7 @@ test('browser token auth method pulls all multi-group keys and keeps cached keys
   const jwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
   const tokenJson = `'${JSON.stringify({ auth_token: jwt, refresh_token: 'rt-keep' })}'`;
   const hooks = await pluginModule.default({ magpie: true });
-  assert.equal(hooks.auth.methods.length, 2);
+  assert.equal(hooks.auth.methods.length, 3);
   const method = hooks.auth.methods[1];
   assert.equal(method.type, 'api');
   assert.equal(method.keyless, true);

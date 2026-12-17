@@ -8,15 +8,16 @@
 
 - 多站点、多账户：每次添加账户填写自己的 Sub2API 站点地址，模型请求使用该账户的站点和密钥。
 - 支持 HTTPS，HTTP 仅允许本机回环地址；反向代理的路径前缀也可保留。
-- 支持两种登录方式：
+- 支持三种登录方式：
   1. **Sub2API 站点账号**：使用邮箱和密码直接登录；
-  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点——在浏览器完成登录后，按说明复制含 `auth_token` 与 `refresh_token` 的 JSON 粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标。
+  2. **Sub2API 浏览器令牌**：适用于开启 Cloudflare Turnstile、验证码或登录协议弹窗的站点——在浏览器完成登录后，按说明复制含 `auth_token` 与 `refresh_token` 的 JSON 粘贴即可，同样一次性自动拉取账号下所有分组的 API Key、模型、余额与站点图标；
+  3. **New API 访问令牌**：在 New API 站点的 **个人设置 → 访问令牌 / 系统访问令牌** 中生成并复制访问令牌（如 `nap_...`，旧版无前缀令牌可附带填写用户 ID `New-Api-User`），自动拉取可用令牌（含自动解密掩码 Key）、分组倍率、端点协议、余额、站点名称与图标，并支持插件模式、原生按分组模式、原生合并模式与定时同步。
 - 登录后，插件随 Magpie 的模型目录刷新同步站点新增、停用或删除的 Key，不用重新添加账号。
 - 在 Sub2API 网页手动管理 Key；也可在插件的登录流程中直接创建或删除站点 Key。
 - 同一账户的多把 Key 会分别读取模型并合并；不同分组中同名的模型会以分组命名的独立模型 ID 暴露，不会随意挑一把 Key 路由。
 - 自动识别图像模型（如 `gpt-image-*`、`dall-e-*`、`gemini-*-image*`、`*banana*`、`flux*`、`seedream*`、`imagen*` 以及声明仅输出图像的模型），在 Magpie 中单列为「图像模型」，并支持 `/v1/images/generations`、`/v1/images/edits`（含 `multipart/form-data`）与聊天生图回退路由。
 - 支持自定义供应商名称与多中转站独立供应商：通过插件 `options.name` 自定义默认供应商名称，并通过 `options.sites`（最多 16 个额外站点）把不同 Sub2API 中转站拆分成各自独立的 Magpie 供应商卡片，互不混淆图标、模型列表与路由。
-- 在 Magpie 中登录或刷新模型时自动获取站点图标与网站名称（优先读取站点 `/api/v1/settings/public` 的 `site_logo` / `site_name`，再回退解析首页 `<link rel="icon">`、`<title>` 与 `/favicon.ico`），在供应商卡片展示图标并在账号信息中显示网站名，便于区分多个中转站。
+- 在 Magpie 中登录或刷新模型时自动获取站点图标与网站名称（优先读取站点 `/api/v1/settings/public` 的 `site_logo` / `site_name`，再回退 New API `/api/status` 的 `system_name` / `logo`，最后回退解析首页 `<link rel="icon">`、`<title>` 与 `/favicon.ico`），在供应商卡片展示图标并在账号信息中显示网站名，便于区分多个中转站。
 - 查询站点账户余额。
 - 签到前先读取状态；只在签到功能启用且今天未签到时领取。
 

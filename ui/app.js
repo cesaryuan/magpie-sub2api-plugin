@@ -90,6 +90,7 @@
       signInOtherBtn: "登录其他站点",
       methodPassword: "邮箱和密码",
       methodToken: "浏览器令牌",
+      methodNewApi: "New API 令牌",
       emailLabel: "登录邮箱",
       emailPlaceholder: "you@example.com",
       passwordLabel: "密码",
@@ -101,6 +102,13 @@
       tokenCopy: "复制代码",
       tokenCopied: "已复制",
       tokenInvalid: "请粘贴同时包含 auth_token 和 refresh_token 的 JSON（不支持仅输入单个 auth_token）",
+      newApiTokenLabel: "New API 访问令牌",
+      newApiTokenPlaceholder: "nap_...",
+      newApiUserIdLabel: "用户 ID（旧版令牌可选）",
+      newApiUserIdPlaceholder: "nap_ 令牌可留空自动识别",
+      newApiTokenHint: "在 New API 站点的「个人设置 → 访问令牌 / 系统访问令牌」中生成并复制访问令牌（如 nap_...）。支持直接粘贴令牌或含 access_token 的 JSON；仅旧版无 nap_ 前缀令牌需要填写用户 ID（New-Api-User）。",
+      newApiTokenInvalid: "请输入有效的 New API 访问令牌（如 nap_...）",
+      newApiUserIdInvalid: "用户 ID 须为正整数",
       modePlugin: "插件",
       modeGroup: "原生·分组",
       modeSite: "原生·合并",
@@ -410,6 +418,7 @@
       signInOtherBtn: "Sign in to another site",
       methodPassword: "Email & password",
       methodToken: "Browser token",
+      methodNewApi: "New API token",
       emailLabel: "Email",
       emailPlaceholder: "you@example.com",
       passwordLabel: "Password",
@@ -421,6 +430,13 @@
       tokenCopy: "Copy",
       tokenCopied: "Copied",
       tokenInvalid: "Paste a JSON object containing both auth_token and refresh_token (single auth_token is not supported)",
+      newApiTokenLabel: "New API access token",
+      newApiTokenPlaceholder: "nap_...",
+      newApiUserIdLabel: "User ID (optional for legacy tokens)",
+      newApiUserIdPlaceholder: "Leave empty for nap_ tokens",
+      newApiTokenHint: "Generate and copy an access token (e.g. nap_...) from New API Personal Settings. Only legacy non-nap_ access tokens require the numeric User ID (New-Api-User).",
+      newApiTokenInvalid: "Enter a valid New API access token (e.g. nap_...)",
+      newApiUserIdInvalid: "User ID must be a positive integer",
       modePlugin: "Plugin",
       modeGroup: "Native · Group",
       modeSite: "Native · Merged",
@@ -752,6 +768,36 @@
       if (at && rt) return true;
     }
     return false;
+  }
+
+  function validateNewApiTokenInput(raw) {
+    const text = String(raw || "").trim();
+    if (!text || text.length > 8192) return false;
+    const clean = (v) => {
+      if (typeof v !== "string") return "";
+      const s = stripWrappingQuotes(v).replace(/^authorization\s*:\s*/i, "").replace(/^bearer\s+/i, "").trim();
+      return s && !/^(?:null|undefined)$/i.test(s) && !/[\s\u0000-\u001f\u007f]/.test(s) ? s : "";
+    };
+    const unquoted = stripWrappingQuotes(text);
+    for (const c of unquoted && unquoted !== text ? [text, unquoted] : [text]) {
+      if (c.startsWith("{") && c.endsWith("}")) {
+        try {
+          const obj = JSON.parse(c);
+          if (isObject(obj)) {
+            const src = isObject(obj.data) && !obj.access_token && !obj.token && !obj.accessToken && !obj.key ? obj.data : obj;
+            return Boolean(clean(src.access_token ?? src.token ?? src.accessToken ?? src.key));
+          }
+        } catch {}
+        return false;
+      }
+    }
+    return Boolean(clean(text));
+  }
+
+  function validateNewApiUserId(raw) {
+    const text = String(raw ?? "").trim();
+    if (!text) return true;
+    return /^[1-9]\d{0,14}$/.test(text);
   }
 
   const DEFAULT_NAME_TEMPLATE = "{site} · {group}";
@@ -1297,10 +1343,10 @@
     try { return new URL(check.normalized).host; } catch { return ""; }
   }
 
-  function siteKeysUrl(raw) {
+  function siteKeysUrl(raw, siteType = "sub2api") {
     const check = validateSiteUrl(raw);
     if (!check.ok || !check.normalized) return "";
-    return `${check.normalized}/keys`;
+    return siteType === "newapi" ? `${check.normalized}/console/token` : `${check.normalized}/keys`;
   }
 
   function accountDisplayText(acc, { showSite = true } = {}) {
@@ -1393,6 +1439,8 @@
     validateSiteUrl,
     validateIconUrl,
     validateBrowserTokenJson,
+    validateNewApiTokenInput,
+    validateNewApiUserId,
     siteKeysUrl,
     accountDisplayText,
     shouldAutoProbeTopUpRate,
@@ -1584,12 +1632,14 @@
   function getSignInDraft(key, defaultMode = "group", defaults = null) {
     let draft = signInDrafts.get(key);
     if (!draft) {
+      const m = defaults?.method;
       draft = {
-        method: defaults?.method === "token" ? "token" : "password",
+        method: m === "token" || m === "newapi" ? m : "password",
         site: "",
         email: typeof defaults?.email === "string" ? defaults.email : "",
         password: "",
         token: "",
+        userId: defaults?.userId != null && defaults.userId !== "" ? String(defaults.userId) : "",
         mode: defaultMode,
       };
       signInDrafts.set(key, draft);
@@ -1606,9 +1656,18 @@
       openSignInKey = openSignInKey === key ? "" : key;
     }
     if (openSignInKey === key) {
-      const defaultMethod = acc.authMethod === "token" ? "token" : "password";
-      const draft = getSignInDraft(key, acc.mode || "group", { method: defaultMethod, email: acc.email || "" });
+      const defaultMethod = acc.authMethod === "newapi" || acc.siteType === "newapi"
+        ? "newapi"
+        : acc.authMethod === "token"
+          ? "token"
+          : "password";
+      const draft = getSignInDraft(key, acc.mode || "group", {
+        method: defaultMethod,
+        email: acc.email || "",
+        userId: acc.userId != null ? String(acc.userId) : "",
+      });
       if (!draft.email && acc.email) draft.email = acc.email;
+      if (!draft.userId && acc.userId != null) draft.userId = String(acc.userId);
     }
     render();
   }
@@ -1810,7 +1869,7 @@
     }
   }
 
-  async function openExternalKeysPage(e, keysUrl, normalizedSite) {
+  async function openExternalKeysPage(e, keysUrl, normalizedSite, siteType = "sub2api") {
     if (!keysUrl) return;
     if (typeof window.magpie?.open === "function") {
       e.preventDefault();
@@ -1824,7 +1883,7 @@
     if (isOnServiceOrigin() && normalizedSite && (isLoopback(location.hostname) || isDesktopWindow())) {
       e.preventDefault();
       try {
-        await serviceRequest("open-url", { site: normalizedSite }, { retries: 0 });
+        await serviceRequest("open-url", { site: normalizedSite, ...(siteType === "newapi" ? { siteType } : {}) }, { retries: 0 });
       } catch (err) {
         if (serviceState !== "expired") {
           setNotice("err", t().openKeysFailed + keysUrl);
@@ -2755,12 +2814,20 @@
 
   function createSignInDrawer({ drawerKey, slotId = "", fixedSite = "", reauthAccount = null, dict }) {
     const isReauth = Boolean(reauthAccount);
-    const defaultMethod = isReauth && reauthAccount.authMethod === "token" ? "token" : "password";
+    const defaultMethod = isReauth
+      ? (reauthAccount.authMethod === "newapi" || reauthAccount.siteType === "newapi"
+          ? "newapi"
+          : reauthAccount.authMethod === "token"
+            ? "token"
+            : "password")
+      : "password";
     const draft = getSignInDraft(drawerKey, reauthAccount?.mode || "group", {
       method: defaultMethod,
       email: reauthAccount?.email || "",
+      userId: reauthAccount?.userId != null ? String(reauthAccount.userId) : "",
     });
     if (isReauth && !draft.email && reauthAccount.email) draft.email = reauthAccount.email;
+    if (isReauth && !draft.userId && reauthAccount.userId != null) draft.userId = String(reauthAccount.userId);
     const drawer = document.createElement("div");
     drawer.className = isReauth ? "signin-drawer is-reauth" : "signin-drawer";
 
@@ -2771,6 +2838,7 @@
       [
         { value: "password", label: dict.methodPassword },
         { value: "token", label: dict.methodToken },
+        { value: "newapi", label: dict.methodNewApi },
       ],
       draft.method,
       {
@@ -2813,7 +2881,9 @@
       const hasSite = Boolean(fixedSite || draft.site.trim());
       const hasCreds = draft.method === "token"
         ? validateBrowserTokenJson(draft.token)
-        : Boolean(draft.email.trim() && draft.password);
+        : draft.method === "newapi"
+          ? validateNewApiTokenInput(draft.token) && validateNewApiUserId(draft.userId)
+          : Boolean(draft.email.trim() && draft.password);
       submitBtn.disabled = globalBusy || !hasSite || !hasCreds;
     };
 
@@ -2867,6 +2937,61 @@
           onKeyDown: onEnter,
         }).wrap,
       );
+    } else if (draft.method === "newapi") {
+      const tokErrEl = document.createElement("span");
+      tokErrEl.className = "field-error";
+      tokErrEl.hidden = true;
+      const uidErrEl = document.createElement("span");
+      uidErrEl.className = "field-error";
+      uidErrEl.hidden = true;
+      const updateNewApiValidity = () => {
+        const trimmed = String(draft.token || "").trim();
+        const invalidTok = Boolean(trimmed) && !validateNewApiTokenInput(trimmed);
+        tokField.input.classList.toggle("invalid", invalidTok);
+        tokErrEl.hidden = !invalidTok;
+        tokErrEl.textContent = invalidTok ? dict.newApiTokenInvalid : "";
+
+        const uidTrimmed = String(draft.userId || "").trim();
+        const invalidUid = Boolean(uidTrimmed) && !validateNewApiUserId(uidTrimmed);
+        uidField.input.classList.toggle("invalid", invalidUid);
+        uidErrEl.hidden = !invalidUid;
+        uidErrEl.textContent = invalidUid ? dict.newApiUserIdInvalid : "";
+      };
+      const tokField = createField({
+        label: dict.newApiTokenLabel,
+        value: draft.token,
+        placeholder: dict.newApiTokenPlaceholder,
+        type: "password",
+        disabled: globalBusy,
+        autocomplete: "off",
+        onInput: (val) => {
+          draft.token = val;
+          updateNewApiValidity();
+          updateReady();
+        },
+        onKeyDown: onEnter,
+      });
+      const uidField = createField({
+        label: dict.newApiUserIdLabel,
+        value: draft.userId,
+        placeholder: dict.newApiUserIdPlaceholder,
+        type: "text",
+        disabled: globalBusy,
+        autocomplete: "off",
+        onInput: (val) => {
+          draft.userId = val;
+          updateNewApiValidity();
+          updateReady();
+        },
+        onKeyDown: onEnter,
+      });
+      const tokHint = document.createElement("p");
+      tokHint.className = "field-hint";
+      tokHint.textContent = dict.newApiTokenHint;
+      tokField.wrap.append(tokErrEl);
+      uidField.wrap.append(uidErrEl, tokHint);
+      updateNewApiValidity();
+      fields.append(tokField.wrap, uidField.wrap);
     } else {
       const tokErrEl = document.createElement("span");
       tokErrEl.className = "field-error";
@@ -2983,6 +3108,17 @@
             return;
           }
           payload.token = draft.token;
+        } else if (draft.method === "newapi") {
+          if (!validateNewApiTokenInput(draft.token)) {
+            setNotice("err", dict.newApiTokenInvalid);
+            return;
+          }
+          if (!validateNewApiUserId(draft.userId)) {
+            setNotice("err", dict.newApiUserIdInvalid);
+            return;
+          }
+          payload.token = draft.token;
+          if (String(draft.userId || "").trim()) payload.userId = String(draft.userId).trim();
         } else {
           payload.email = draft.email;
           payload.password = draft.password;
@@ -3010,6 +3146,17 @@
           return;
         }
         payload.token = draft.token;
+      } else if (draft.method === "newapi") {
+        if (!validateNewApiTokenInput(draft.token)) {
+          setNotice("err", dict.newApiTokenInvalid);
+          return;
+        }
+        if (!validateNewApiUserId(draft.userId)) {
+          setNotice("err", dict.newApiUserIdInvalid);
+          return;
+        }
+        payload.token = draft.token;
+        if (String(draft.userId || "").trim()) payload.userId = String(draft.userId).trim();
       } else {
         payload.email = draft.email;
         payload.password = draft.password;
@@ -4447,8 +4594,9 @@
         const curCheck = validateSiteUrl(row.site);
         const curNormalized = curCheck.ok ? curCheck.normalized : "";
         const curHost = siteHostOf(row.site);
-        const curKeysUrl = siteKeysUrl(row.site);
         const curSiteChanged = !row.isDraft && row._saved && normalizeRowSnapshot(row).site !== row._saved.site;
+        const curSiteType = !curSiteChanged && siteAccount?.siteType === "newapi" ? "newapi" : "sub2api";
+        const curKeysUrl = siteKeysUrl(row.site, curSiteType);
         const suffix = curSiteChanged ? "" : accountSuffix;
         subEl.replaceChildren();
         if (curHost && curKeysUrl) {
@@ -4464,7 +4612,7 @@
           });
           link.addEventListener("click", (e) => {
             e.stopPropagation();
-            void openExternalKeysPage(e, curKeysUrl, curNormalized);
+            void openExternalKeysPage(e, curKeysUrl, curNormalized, curSiteType);
           });
           subEl.append(link);
           if (suffix) {

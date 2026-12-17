@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { login, loginWithToken, meta, normalizeSite } from "./internal.mjs"
+import { login, loginWithNewApiToken, loginWithToken, meta, normalizeSite } from "./internal.mjs"
 import { cleanSiteName, compactPersistedIcon, inlineIconValue, validateIconValue } from "./icon.mjs"
 import { formatRateMultiplier } from "./models.mjs"
 import {
@@ -335,12 +335,18 @@ export function createAccountSettings({
       }
       const acctSiteName = cleanSiteName(meta(session.auth, "siteName"))
       const acctIcon = validateIconValue(meta(session.auth, "siteIcon"))
-      const authMethod = typeof meta(session.auth, "password") === "string" && meta(session.auth, "password").length > 0
-        ? "password"
-        : "token"
+      const siteType = meta(session.auth, "siteType") === "newapi" ? "newapi" : "sub2api"
+      const userId = siteType === "newapi" ? meta(session.auth, "userId") : undefined
+      const authMethod = siteType === "newapi"
+        ? "newapi"
+        : typeof meta(session.auth, "password") === "string" && meta(session.auth, "password").length > 0
+          ? "password"
+          : "token"
       const cachedBalance = balanceCache.get(id)
       return {
         id, site, email, slotId: assignedSlot?.id || "", modes, nativeIds, authMethod,
+        ...(siteType === "newapi" ? { siteType } : {}),
+        ...(typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0 ? { userId } : {}),
         mode: modes.includes(remembered) ? remembered : modes[0] || remembered,
         label: formatAccountLabel(email, site, acctSiteName),
         ...(acctSiteName ? { siteName: acctSiteName } : {}),
@@ -673,7 +679,7 @@ export function createAccountSettings({
       ? { ...baseAuth.metadata }
       : {}
     if (!baseAuth.metadata || typeof baseAuth.metadata !== "object" || Array.isArray(baseAuth.metadata)) {
-      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
+      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "siteType", "userId", "quotaPerUnit", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
         if (baseAuth[field] !== undefined && rawMeta[field] === undefined) rawMeta[field] = baseAuth[field]
         delete baseAuth[field]
       }
@@ -740,7 +746,7 @@ export function createAccountSettings({
   }
 
   /** Prepare the new mode and identify exactly which accounts and cards will be replaced. */
-  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, mode, prune, applyConfig, autoReadTopUpRate }, { automatic = false } = {}) {
+  async function prepare({ account: selected, slot: slotId, site: address, method, email: enteredEmail, password, token, userId, mode, prune, applyConfig, autoReadTopUpRate }, { automatic = false } = {}) {
     if (mode === "delete") return prepareDelete(selected)
     if (mode === "disable") return prepareDisable(selected, slotId)
     let found = state()
@@ -764,7 +770,8 @@ export function createAccountSettings({
       site = normalizeSite(requested?.site || address)
       if (method === "password") auth = await login(site, enteredEmail?.trim(), password, { signal })
       else if (method === "token") auth = await loginWithToken(site, token, { signal })
-      else throw new Error("请选择 Sub2API 登录方式")
+      else if (method === "newapi") auth = await loginWithNewApiToken(site, token, { signal, userId })
+      else throw new Error("请选择站点登录方式")
     }
 
     const email = extractRawEmail(auth, site)
@@ -906,7 +913,7 @@ export function createAccountSettings({
       ? { ...baseAuth.metadata }
       : {}
     if (!baseAuth.metadata || typeof baseAuth.metadata !== "object" || Array.isArray(baseAuth.metadata)) {
-      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
+      for (const field of ["email", "username", "password", "accessToken", "refreshToken", "expiresAt", "protocol", "siteIcon", "siteName", "site", "siteType", "userId", "quotaPerUnit", "loginEmail", "sub2apiMode", "sub2apiSlot"]) {
         if (baseAuth[field] !== undefined && rawMeta[field] === undefined) rawMeta[field] = baseAuth[field]
         delete baseAuth[field]
       }
@@ -1044,8 +1051,9 @@ export function createAccountSettings({
     }
 
     const shouldApplyConfig = !automatic && applyConfig === true
+    const siteType = meta(sessionAuth, "siteType") === "newapi" ? "newapi" : "sub2api"
     const plan = planNativeProviders({
-      configDir: dir, site, identity: email.toLowerCase(), name, icon,
+      configDir: dir, site, siteType, identity: email.toLowerCase(), name, icon,
       keys: nativeKeys,
       mode, prune: prune === true, applyConfig: shouldApplyConfig, exclusive: true, pluginCards: cards,
       ...lookupOpts, nativeConfig, ...discoveredModels,
@@ -1133,12 +1141,12 @@ export function createAccountSettings({
   }
 
   /** Replace expired panel credentials for an existing account without modifying its provider cards. */
-  async function reauth({ account: selected, method, email: enteredEmail, password, token } = {}) {
+  async function reauth({ account: selected, method, email: enteredEmail, password, token, userId } = {}) {
     if (typeof selected !== "string" || !selected) {
       throw new Error("请选择要更新凭据的账号")
     }
-    if (method !== "password" && method !== "token") {
-      throw new Error("请选择 Sub2API 登录方式")
+    if (method !== "password" && method !== "token" && method !== "newapi") {
+      throw new Error("请选择站点登录方式")
     }
     const found = state()
     const current = found.accounts.get(selected)
@@ -1149,7 +1157,9 @@ export function createAccountSettings({
     const signal = AbortSignal.timeout(20_000)
     const freshAuth = method === "password"
       ? await login(site, enteredEmail?.trim() || current.email, password, { signal })
-      : await loginWithToken(site, token, { signal })
+      : method === "newapi"
+        ? await loginWithNewApiToken(site, token, { signal, userId })
+        : await loginWithToken(site, token, { signal })
     const authedEmail = extractRawEmail(freshAuth, site)
     if (!authedEmail) throw new Error("无法识别站点账号")
     if (accountId(site, authedEmail) !== selected) {
@@ -1176,7 +1186,7 @@ export function createAccountSettings({
           const nested = prev.metadata && typeof prev.metadata === "object" && !Array.isArray(prev.metadata)
           const target = nested ? { ...prev.metadata } : next
           if (nested) next.metadata = target
-          for (const field of ["accessToken", "refreshToken", "expiresAt"]) {
+          for (const field of ["accessToken", "refreshToken", "expiresAt", "siteType", "userId", "quotaPerUnit"]) {
             if (freshMeta[field] === undefined) delete target[field]
             else target[field] = freshMeta[field]
           }

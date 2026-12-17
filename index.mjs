@@ -4,8 +4,9 @@ import { hostname } from "node:os"
 import path from "node:path"
 import {
   ApiError, ID, MAX_SAVED_KEYS, apiBase, checkinOnce, createApiKey, deleteApiKey, geminiBase,
-  isAmbiguousMutation, keyUsageOnce, login, loginWithToken, meta, normalizeSite, parseBrowserTokenInput,
-  readAvailableGroups, readKeyList, readSiteRechargeRate, request, savedApiKeys, savedKeyRecords, usageOnce,
+  isAmbiguousMutation, isNewApiAuth, keyUsageOnce, login, loginWithNewApiToken, loginWithToken, meta, normalizeSite,
+  parseBrowserTokenInput, parseNewApiTokenInput, readAvailableGroups, readKeyList, readSiteRechargeRate, request,
+  savedApiKeys, savedKeyRecords, usageOnce,
 } from "./internal.mjs"
 import {
   MODEL_DEFAULTS, catalogFromSources, formatRateMultiplier, isChatModelItem, isGeminiImageModel, isImageOnlyModel,
@@ -67,7 +68,8 @@ function operationChoice(value) {
 }
 
 function isHybridPlatform(platform) {
-  return String(platform ?? "").toLowerCase().includes("antigravity")
+  const name = String(platform ?? "").toLowerCase()
+  return name.includes("antigravity") || name === "newapi"
 }
 
 function isGeminiPlatform(platform) {
@@ -85,12 +87,49 @@ function bareModelName(modelId) {
   return slash >= 0 ? lower.slice(slash + 1) : lower
 }
 
-function autoNpm(platform, modelId) {
+function npmToNativeProtocol(npm) {
+  switch (npm) {
+    case "@ai-sdk/anthropic": return "anthropic"
+    case "@ai-sdk/openai": return "responses"
+    case "@ai-sdk/google": return "gemini"
+    case "@ai-sdk/openai-compatible": return "chat"
+    default: return ""
+  }
+}
+
+function npmFromEndpointTypes(modelId, rawItem) {
+  const list = rawItem?.supported_endpoint_types
+  if (!Array.isArray(list) || !list.length) return ""
+  const eps = new Set(list.filter((ep) => typeof ep === "string").map((ep) => ep.trim().toLowerCase()))
+  if (!eps.size) return ""
+  const bare = bareModelName(modelId)
+  if (bare.startsWith("claude") && eps.has("anthropic")) return "@ai-sdk/anthropic"
+  if (bare.startsWith("gemini") && eps.has("gemini")) return "@ai-sdk/google"
+  if (!isImageOnlyModel(rawItem || modelId) && /^(?:gpt-|o1(?:$|-)|o3(?:$|-)|o4(?:$|-)|codex|grok)/.test(bare) && eps.has("openai-response")) {
+    return "@ai-sdk/openai"
+  }
+  if (eps.has("openai")) return "@ai-sdk/openai-compatible"
+  if (eps.has("anthropic")) return "@ai-sdk/anthropic"
+  if (eps.has("gemini")) return "@ai-sdk/google"
+  if (eps.has("openai-response")) return "@ai-sdk/openai"
+  return ""
+}
+
+function autoNpm(platform, modelId, rawItem) {
   const name = String(platform ?? "").toLowerCase()
+  if (name === "newapi") {
+    const byEndpoint = npmFromEndpointTypes(modelId, rawItem)
+    if (byEndpoint) return byEndpoint
+    const bare = bareModelName(modelId)
+    if (bare.startsWith("claude")) return "@ai-sdk/anthropic"
+    if (bare.startsWith("gemini")) return "@ai-sdk/google"
+    return "@ai-sdk/openai-compatible"
+  }
   if (name.includes("anthropic") || name.includes("claude")) return "@ai-sdk/anthropic"
+  if (name === "openai-compatible") return "@ai-sdk/openai-compatible"
   if (name.includes("openai") || name.includes("grok")) return "@ai-sdk/openai"
   if (name.includes("gemini") || name.includes("google")) return "@ai-sdk/google"
-  if (isHybridPlatform(name)) {
+  if (name.includes("antigravity")) {
     const bare = bareModelName(modelId)
     if (bare.startsWith("claude")) return "@ai-sdk/anthropic"
     if (bare.startsWith("gemini")) return "@ai-sdk/google"
@@ -98,12 +137,12 @@ function autoNpm(platform, modelId) {
   return "@ai-sdk/openai-compatible"
 }
 
-function protocolNpm(choice, platform, modelId) {
+function protocolNpm(choice, platform, modelId, rawItem) {
   if (choice === "messages") return "@ai-sdk/anthropic"
   if (choice === "responses") return "@ai-sdk/openai"
   if (choice === "gemini") return "@ai-sdk/google"
   if (choice === "chat") return "@ai-sdk/openai-compatible"
-  return autoNpm(platform, modelId)
+  return autoNpm(platform, modelId, rawItem)
 }
 
 function apiUrlForProtocol(site, npm) {
@@ -113,7 +152,15 @@ function apiUrlForProtocol(site, npm) {
 function keyMatchesProtocol(choice, key, npm, rawModelId) {
   if (!npm) return true
   if (choice !== "auto") return protocolNpm(choice, key.platform) === npm
-  if (isHybridPlatform(key.platform)) {
+  if (Array.isArray(key.protocols) && key.protocols.length) {
+    const proto = npmToNativeProtocol(npm)
+    if (proto) return key.protocols.includes(proto)
+  }
+  const name = String(key.platform ?? "").toLowerCase()
+  if (name === "newapi") {
+    return npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google" || npm === "@ai-sdk/openai" || npm === "@ai-sdk/openai-compatible"
+  }
+  if (name.includes("antigravity")) {
     if (nonEmpty(rawModelId)) return protocolNpm("auto", key.platform, rawModelId) === npm
     return npm === "@ai-sdk/anthropic" || npm === "@ai-sdk/google" || npm === "@ai-sdk/openai-compatible"
   }
@@ -127,7 +174,10 @@ function protocolForAuth(auth) {
 /** Map a site's key to its native Magpie protocol list, honoring the sign-in override. */
 function nativeProtocols(auth, key) {
   const choice = protocolChoice(meta(auth, "protocol"))
-  if (choice === "auto" && isHybridPlatform(key.platform)) return ["anthropic", "gemini"]
+  if (choice === "auto" && Array.isArray(key.protocols) && key.protocols.length) {
+    return [...key.protocols]
+  }
+  if (choice === "auto" && String(key.platform ?? "").toLowerCase().includes("antigravity")) return ["anthropic", "gemini"]
   switch (protocolNpm(choice, key.platform)) {
     case "@ai-sdk/anthropic": return ["anthropic"]
     case "@ai-sdk/openai": return ["responses"]
@@ -331,6 +381,7 @@ function keyStateSignature(keys, activeId, activeKey) {
     .filter((key) => key.usable)
     .map((key) => [
       String(key.id), secretDigest(key.key), key.platform ?? "",
+      Array.isArray(key.protocols) ? key.protocols.join(",") : "",
       hasId(key.groupId) ? String(key.groupId) : "", key.groupName ?? "",
       typeof key.rateMultiplier === "number" && Number.isFinite(key.rateMultiplier) ? key.rateMultiplier : null,
       key.unlimited === true ? 1 : 0,
@@ -344,7 +395,7 @@ function keyStateSignature(keys, activeId, activeKey) {
 function routeKeySignature(keys) {
   return keys
     .filter((key) => key.usable)
-    .map((key) => `${String(key.id)}:${secretDigest(key.key)}:${key.platform ?? ""}:${hasId(key.groupId) ? String(key.groupId) : ""}`)
+    .map((key) => `${String(key.id)}:${secretDigest(key.key)}:${key.platform ?? ""}:${Array.isArray(key.protocols) ? key.protocols.join(",") : ""}:${hasId(key.groupId) ? String(key.groupId) : ""}`)
     .sort().join("\n")
 }
 
@@ -433,10 +484,11 @@ async function saveRotatedCredentials(auth, source, save) {
 }
 
 async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
-  if (opts.enrichGroups !== true) return { auth, keys }
+  const newApi = isNewApiAuth(auth)
+  if (opts.enrichGroups !== true && !newApi) return { auth, keys }
   // Some key lists return the multiplier but omit the platform needed for native routing.
   const needsGroup = Array.isArray(keys) && keys.some((key) =>
-    key.usable && hasId(key.groupId) && (key.rateMultiplier === undefined || !key.platform),
+    key.usable && hasId(key.groupId) && (key.rateMultiplier === undefined || !key.platform || (newApi && !Array.isArray(key.protocols))),
   )
   if (!needsGroup) return { auth, keys }
   let latestAuth = auth
@@ -457,6 +509,7 @@ async function enrichKeysWithGroupRates(auth, keys, opts = {}) {
       if (key.rateMultiplier === undefined && group.rateMultiplier !== undefined) key.rateMultiplier = group.rateMultiplier
       if (!key.groupName && group.name) key.groupName = group.name
       if (!key.platform && group.platform) key.platform = group.platform
+      if (!Array.isArray(key.protocols) && Array.isArray(group.protocols) && group.protocols.length) key.protocols = [...group.protocols]
     }
     return { auth: groupsResult.auth ?? latestAuth, keys }
   } catch {
@@ -1009,7 +1062,7 @@ async function discoverModelSources(site, keys, protocol, opts = {}) {
         sources.push({
           items,
           npm: protocolNpm(protocol, key.platform),
-          resolveNpm: (item) => protocolNpm(protocol, key.platform, item?.id),
+          resolveNpm: (item, raw) => protocolNpm(protocol, key.platform, item?.id, raw),
           keyId: key.id,
           ...(key.groupId !== undefined ? { groupId: key.groupId } : {}),
           ...(key.groupName ? { groupName: key.groupName } : {}),
@@ -1494,6 +1547,20 @@ const TOKEN_PROMPTS = [
   OPERATION_PROMPT,
   PROTOCOL_PROMPT,
 ]
+const NEWAPI_TOKEN_PROMPT = {
+  type: "password", key: "token",
+  message: "New API 访问令牌（在 New API 个人设置中生成并复制 nap_... 令牌；旧版令牌可粘贴含 access_token 与 user_id 的 JSON）",
+  placeholder: "nap_...",
+  validate(value) {
+    try { parseNewApiTokenInput(value); return undefined } catch { return "请输入有效的 New API 访问令牌（如 nap_...）" }
+  },
+}
+const NEWAPI_TOKEN_PROMPTS = [
+  SITE_PROMPT,
+  NEWAPI_TOKEN_PROMPT,
+  OPERATION_PROMPT,
+  PROTOCOL_PROMPT,
+]
 
 function cleanProviderName(value, fallback = LABEL) {
   if (typeof value !== "string") return fallback
@@ -1646,6 +1713,7 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
 
   const accountPrompts = pinnedSite ? PROMPTS.filter((prompt) => prompt.key !== "site") : PROMPTS
   const tokenPrompts = pinnedSite ? TOKEN_PROMPTS.filter((prompt) => prompt.key !== "site") : TOKEN_PROMPTS
+  const newApiTokenPrompts = pinnedSite ? NEWAPI_TOKEN_PROMPTS.filter((prompt) => prompt.key !== "site") : NEWAPI_TOKEN_PROMPTS
   const resolveInputSite = (inputs) => normalizeSite(pinnedSite || inputs?.site)
 
   const attachSiteMeta = async (site, result, { signal } = {}) => {
@@ -1767,6 +1835,33 @@ async function createSub2APIProvider(input, options, slotConfig = null) {
                 return { type: "failed", error: "API key deletion was not confirmed." }
               }
               const auth = await loginWithToken(site, inputs?.token, { signal })
+              return await completeAuthorize(site, auth, inputs, { signal })
+            } catch (error) {
+              return { type: "failed", error: safeMessage(error) }
+            }
+          },
+        },
+        {
+          type: "api",
+          keyless: true,
+          label: `${providerName} New API 访问令牌`,
+          prompts: newApiTokenPrompts,
+          async ask(inputs) {
+            const answers = isObject(inputs) ? inputs : {}
+            if (!pinnedSite && !nonEmpty(answers.site)) return SITE_PROMPT
+            if (!nonEmpty(answers.token)) return NEWAPI_TOKEN_PROMPT
+            if (!OPERATIONS.has(answers.operation)) return OPERATION_PROMPT
+            if (!PROTOCOLS.has(answers.protocol)) return PROTOCOL_PROMPT
+            return await askOperationFollowUp(answers, () => loginWithNewApiToken(resolveInputSite(answers), answers.token, { userId: answers.userId }))
+          },
+          async authorize(inputs, { signal } = {}) {
+            try {
+              const site = resolveInputSite(inputs)
+              const operation = operationChoice(inputs?.operation)
+              if (operation === "delete" && inputs?.deleteConfirm !== "yes") {
+                return { type: "failed", error: "API key deletion was not confirmed." }
+              }
+              const auth = await loginWithNewApiToken(site, inputs?.token, { signal, userId: inputs?.userId })
               return await completeAuthorize(site, auth, inputs, { signal })
             } catch (error) {
               return { type: "failed", error: safeMessage(error) }
@@ -2024,11 +2119,13 @@ function makeGeminiImageCompanionAuth(auth, keys, email, { mode, slotId, groups,
       }).routes
     : null
   const groupList = [...new Set(Array.isArray(groups) ? groups : [...(groups ?? [])])].sort()
+  const siteType = meta(auth, "siteType") === "newapi" ? "newapi" : undefined
   return {
     type: "api",
     key: selected.key,
     metadata: {
       site,
+      ...(siteType ? { siteType } : {}),
       email: formatAccountLabel(email, site, siteName),
       loginEmail: email,
       protocol: "gemini",

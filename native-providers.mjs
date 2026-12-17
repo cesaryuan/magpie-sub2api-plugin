@@ -663,7 +663,7 @@ function planImageSettings(configDir, targets, changes, nativeCards) {
 
 /** Preview native changes for one account and mode against the current providers file. */
 export function planNativeProviders({
-  configDir, site, identity, name, icon, keys, mode, prune = false, applyConfig = false, exclusive = false, pluginCards = [],
+  configDir, site, siteType = "sub2api", identity, name, icon, keys, mode, prune = false, applyConfig = false, exclusive = false, pluginCards = [],
   slotId = "", slotPinned = false, knownCards = null, otherKnownIds = null, otherBaseIds = null,
   nativeConfig = null, modelsByTarget = null, imageModelsByTarget = null, allowUntracked = true,
   migratedGroups = null, migratedKeySlugs = null,
@@ -786,9 +786,10 @@ export function planNativeProviders({
       const duplicateName = data.providers.some((item) => item && !removedProviders.has(item) && item.name === title)
       provider = {
         id, name: duplicateName ? `${title} · ${identity}`.slice(0, 160) : title,
-        website: site, baseAPI, balanceURL: nativeBalanceUrl(site),
+        website: site, baseAPI,
+        ...(siteType !== "newapi" ? { balanceURL: nativeBalanceUrl(site) } : {}),
         // Magpie only infers the balance field for an unprefixed Sub2API URL.
-        ...(new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
+        ...(siteType !== "newapi" && new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
       }
       if (picture) provider.icon = `file:${picture.name}`
       for (const key of target.keys) {
@@ -796,7 +797,7 @@ export function planNativeProviders({
       }
       replaceKeys(provider, target.keys)
       applyNativeConfigToProvider(provider, resolvedConfig, {
-        isNew: true, fetchedModels: target.fetchedModels, site,
+        isNew: true, fetchedModels: target.fetchedModels, site, siteType,
       })
       data.providers.push(provider)
       changes.created.push(card(provider))
@@ -835,7 +836,7 @@ export function planNativeProviders({
           priorTopUpRate === previousManagedRate || resolvedConfig.resetTopUpRates?.includes(priorTopUpRate)
         )
         applyNativeConfigToProvider(provider, resolvedConfig, {
-          isNew: false, fetchedModels: target.fetchedModels, site, resetTopUpRate,
+          isNew: false, fetchedModels: target.fetchedModels, site, siteType, resetTopUpRate,
         })
       }
     }

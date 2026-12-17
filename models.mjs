@@ -233,7 +233,7 @@ function buildCatalog(sources, options = {}) {
     for (const raw of source.items) {
       const item = itemValue(raw)
       if (!item) continue
-      const resolvedNpm = hasResolver ? source.resolveNpm(item) : source.npm
+      const resolvedNpm = hasResolver ? source.resolveNpm(item, raw) : source.npm
       if (typeof resolvedNpm !== "string" || !resolvedNpm) continue
       if (!groups.has(item.id)) groups.set(item.id, new Map())
       const byGroup = groups.get(item.id)

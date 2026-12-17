@@ -13,7 +13,7 @@ const TAG_ATTR = /\b(rel|href|sizes|type)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)
 const TITLE_TAG = /<title\b[^>]*>([\s\S]*?)<\/title>/i
 const HEAD_DONE = /<\/head>|<body\b/i
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
-const GENERIC_SITE_NAMES = new Set(["sub2api", "home", "index", "untitled", "login", "sign in", "loading", "404", "error"])
+const GENERIC_SITE_NAMES = new Set(["sub2api", "new api", "newapi", "one api", "oneapi", "home", "index", "untitled", "login", "sign in", "loading", "404", "error"])
 
 function isLoopbackHost(hostname) {
   const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "")
@@ -328,25 +328,32 @@ async function fetchSafe(url, siteUrl, { fetchImpl, accept, signal }) {
 }
 
 async function fetchPublicSettings(site, siteUrl, ctx) {
-  const target = `${site}/api/v1/settings/public`
-  const fetched = await fetchSafe(target, siteUrl, { ...ctx, accept: "application/json" })
-  if (!fetched || fetched.response.status !== 200) return { logo: "", siteName: "" }
-  const bytes = await readBoundedBytes(fetched.response, MAX_META_BODY)
-  if (!bytes) return { logo: "", siteName: "" }
-  let parsed
-  try { parsed = JSON.parse(new TextDecoder().decode(bytes)) } catch { return { logo: "", siteName: "" } }
-  const payload = parsed && typeof parsed === "object"
-    ? (parsed.data && typeof parsed.data === "object" ? parsed.data : parsed)
-    : null
-  if (!payload) return { logo: "", siteName: "" }
-  const logoRaw = typeof payload.site_logo === "string"
-    ? payload.site_logo
-    : typeof payload.logo === "string" ? payload.logo : ""
-  const nameRaw = typeof payload.site_name === "string"
-    ? payload.site_name
-    : typeof payload.system_name === "string" ? payload.system_name : ""
-  const siteName = cleanSiteName(nameRaw)
-  return { logo: logoRaw.trim(), siteName }
+  const parsePayload = async (target, { requireNewApi = false } = {}) => {
+    const fetched = await fetchSafe(target, siteUrl, { ...ctx, accept: "application/json" })
+    if (!fetched || fetched.response.status !== 200) return null
+    const bytes = await readBoundedBytes(fetched.response, MAX_META_BODY)
+    if (!bytes) return null
+    let parsed
+    try { parsed = JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
+    if (!parsed || typeof parsed !== "object") return null
+    if (requireNewApi && parsed.success === false) return null
+    const payload = parsed.data && typeof parsed.data === "object" ? parsed.data : parsed
+    if (!payload || typeof payload !== "object") return null
+    const logoRaw = typeof payload.site_logo === "string" && payload.site_logo.trim()
+      ? payload.site_logo
+      : typeof payload.logo === "string" && payload.logo.trim()
+        ? payload.logo
+        : typeof payload.favicon === "string" ? payload.favicon : ""
+    const nameRaw = typeof payload.site_name === "string"
+      ? payload.site_name
+      : typeof payload.system_name === "string" ? payload.system_name : ""
+    const siteName = cleanSiteName(nameRaw)
+    return { logo: logoRaw.trim(), siteName }
+  }
+  const sub2api = await parsePayload(`${site}/api/v1/settings/public`)
+  if (sub2api) return sub2api
+  const newApi = await parsePayload(`${site}/api/status`, { requireNewApi: true })
+  return newApi ?? { logo: "", siteName: "" }
 }
 
 async function fetchPageMeta(site, siteUrl, ctx) {

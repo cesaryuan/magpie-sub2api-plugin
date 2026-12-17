@@ -1,17 +1,17 @@
 {
   "name": "magpie-plugin-sub2api",
   "version": "0.1.1",
-  "description": "Sub2API site accounts, model provider, balance and Pro daily check-in for Magpie",
+  "description": "Sub2API & New API site accounts, model provider, balance and daily check-in for Magpie",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "files": ["index.mjs", "internal.mjs", "models.mjs", "icon.mjs", "native-config.mjs", "native-providers.mjs", "native-settings.mjs", "settings-accounts.mjs", "ui", "README.md", "LICENSE"],
-  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "provider", "sub2api", "checkin"],
+  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "provider", "sub2api", "newapi", "new-api", "checkin"],
   "magpie": {
     "name": "Sub2API",
     "summary": {
-      "zh": "自定义 Sub2API 站点，支持账号密码或浏览器令牌接入模型、余额和每日签到。",
-      "en": "Sub2API model provider with account or browser-token login, balance and Pro daily check-in."
+      "zh": "自定义 Sub2API / New API 站点，支持账号密码、浏览器令牌或 New API 访问令牌接入模型、余额和每日签到。",
+      "en": "Sub2API & New API model provider with account, browser-token, or New API access-token login, balance and daily check-in."
     },
     "page": {
       "title": "Sub2API Sites",
