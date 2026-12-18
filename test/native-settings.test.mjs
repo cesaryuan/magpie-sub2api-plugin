@@ -404,10 +404,20 @@ test("custom nameTemplate formats group and site cards, cleans empty vars, respe
   // Second key has no rate -> empty "()" is cleanly dropped while literal hyphen in "My-Relay" & "codex-k" stays intact
   assert.equal(saved[1].name, "[My-Relay] Codex - codex-k #45")
 
-  // Key-only sync (default) preserves existing cards' display names even when template changes
+  // User manually renames card 0 in Magpie while leaving card 1 with its generated name
+  const edited = JSON.parse(fs.readFileSync(file, "utf8"))
+  edited.providers[0].name = "My Custom Claude"
+  fs.writeFileSync(file, JSON.stringify(edited))
+
+  // Key-only sync (default) auto-updates unmodified card 1 (including upstream group rename & new template)
+  // while preserving user-customized card 0
+  const renamedGroupKeys = [
+    keys[0],
+    { ...keys[1], groupName: "Codex Pro" },
+  ]
   const keyOnlyPlan = planNativeProviders({
     configDir, site, identity, name: "My-Relay",
-    keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
+    keys: renamedGroupKeys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
     knownCards: plan.nativeCards,
     nativeConfig: {
       global: { nameTemplate: "{group} · {rate} ({platform}) · {site}" },
@@ -415,14 +425,14 @@ test("custom nameTemplate formats group and site cards, cleans empty vars, respe
     },
   })
   applyNativeProviders(configDir, keyOnlyPlan)
-  const preserved = JSON.parse(fs.readFileSync(file, "utf8")).providers
-  assert.equal(preserved[0].name, "[My-Relay] Claude (0.5x) - cc-main #12")
-  assert.equal(preserved[1].name, "[My-Relay] Codex - codex-k #45")
+  const afterKeySync = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(afterKeySync[0].name, "My Custom Claude")
+  assert.equal(afterKeySync[1].name, "Codex Pro (openai) · My-Relay")
 
-  // Explicit config apply updates existing cards' display names to the new template
+  // Explicit config apply resets even the manually renamed card to the configured template
   const renamedPlan = planNativeProviders({
     configDir, site, identity, name: "My-Relay",
-    keys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
+    keys: renamedGroupKeys, mode: "group", slotId: "sub2api-tpl", slotPinned: true,
     applyConfig: true,
     knownCards: keyOnlyPlan.nativeCards,
     nativeConfig: {
@@ -433,7 +443,7 @@ test("custom nameTemplate formats group and site cards, cleans empty vars, respe
   applyNativeProviders(configDir, renamedPlan)
   const renamed = JSON.parse(fs.readFileSync(file, "utf8")).providers
   assert.equal(renamed[0].name, "Claude · 0.5x (anthropic) · My-Relay")
-  assert.equal(renamed[1].name, "Codex (openai) · My-Relay")
+  assert.equal(renamed[1].name, "Codex Pro (openai) · My-Relay")
 
   // Site (merged) mode with template including {account}
   const mergedPlan = planNativeProviders({
@@ -1667,6 +1677,61 @@ test("key-only sync preserves manual edits on existing native cards while still 
   assert.equal(afterConfigSync.unlisted, undefined)
   assert.deepEqual(afterConfigSync.headers, { "X-Env": "global" })
   assert.equal(afterConfigSync.priceRate, 1.2)
+})
+
+test("sync auto-updates unmodified provider names for group/site renames and protects user-customized names including pre-upgrade cards", (t) => {
+  const { configDir, file, spec } = fixture(t)
+  const initial = planNativeProviders({
+    ...spec,
+    keys: [GROUP_ONE, GROUP_TWO],
+  })
+  applyNativeProviders(configDir, initial)
+  let saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.deepEqual(saved.map((p) => p.name), ["Example relay · Group One", "Example relay · Group Two"])
+
+  // Customize card 2's name in Magpie; leave card 1 untouched
+  const edited = JSON.parse(fs.readFileSync(file, "utf8"))
+  edited.providers[1].name = "My Preferred Card"
+  fs.writeFileSync(file, JSON.stringify(edited))
+
+  // Upstream renames both groups and the site title changes
+  const renamedKeys = [
+    { ...GROUP_ONE, groupName: "Claude Pro" },
+    { ...GROUP_TWO, groupName: "OpenAI Pro" },
+  ]
+  const sync1 = planNativeProviders({
+    ...spec,
+    name: "Renamed Relay",
+    keys: renamedKeys,
+    knownCards: initial.nativeCards,
+  })
+  applyNativeProviders(configDir, sync1)
+  saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(saved[0].name, "Renamed Relay · Claude Pro")
+  assert.equal(saved[1].name, "My Preferred Card")
+  // Repeated sync with no upstream changes stays a no-op (does not churn managedNames)
+  const noop = planNativeProviders({
+    ...spec,
+    name: "Renamed Relay",
+    keys: renamedKeys,
+    knownCards: sync1.nativeCards,
+  })
+  assert.equal(noop.configChanged, false)
+  assert.deepEqual(noop.nativeCards.managedNames, sync1.nativeCards.managedNames)
+
+  // Pre-upgrade cards without managedNames: adopt matching generated name, never overwrite custom name
+  const preUpgradeKnown = { groups: sync1.nativeCards.groups }
+  const syncLegacy = planNativeProviders({
+    ...spec,
+    name: "Renamed Relay",
+    keys: renamedKeys,
+    knownCards: preUpgradeKnown,
+    nativeConfig: { global: { nameTemplate: "[{site}] {group}" }, site: {} },
+  })
+  applyNativeProviders(configDir, syncLegacy)
+  saved = JSON.parse(fs.readFileSync(file, "utf8")).providers
+  assert.equal(saved[0].name, "[Renamed Relay] Claude Pro")
+  assert.equal(saved[1].name, "My Preferred Card")
 })
 
 test("parsePaymentRechargeRate, readSiteRechargeRate, and POST /api/site-recharge-rate read balance_recharge_multiplier safely", async (t) => {

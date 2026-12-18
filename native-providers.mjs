@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { detectImageMime } from "./icon.mjs"
 import { formatRateMultiplier } from "./models.mjs"
-import { applyNativeConfigToProvider, renderNameTemplate, resolveNativeConfig } from "./native-config.mjs"
+import { applyNativeConfigToProvider, DEFAULT_NAME_TEMPLATE, renderNameTemplate, resolveNativeConfig } from "./native-config.mjs"
 
 const ENDPOINTS = { chat: "/v1", responses: "/v1", anthropic: "", gemini: "/v1beta" }
 const ICON_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/x-icon": "ico", "image/svg+xml": "svg" }
@@ -440,6 +440,26 @@ function targetCardName(template, vars) {
   return renderNameTemplate(template, vars)
 }
 
+/** Compute the plugin-generated display name for a native card, disambiguating duplicate titles. */
+function resolveGeneratedCardName(desired, identity, providers, removedProviders, selfProvider = null) {
+  const title = desired.slice(0, 120)
+  const duplicateName = providers.some((item) => item && item !== selfProvider && !removedProviders.has(item) && item.name === title)
+  return duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
+}
+
+/** Check whether a pre-upgrade card still carries an unedited plugin-generated name. */
+function isLegacyGeneratedName(currentName, desiredName, defaultName, identity, legacyGroupRate) {
+  if (!currentName) return true
+  if (legacyGroupRate != null) return true
+  const candidates = new Set([desiredName, defaultName].filter(Boolean))
+  for (const base of [...candidates]) {
+    const trimmed = base.slice(0, 120)
+    candidates.add(trimmed)
+    if (identity) candidates.add(`${trimmed} · ${identity}`.slice(0, 160))
+  }
+  return candidates.has(currentName)
+}
+
 const LEGACY_DEFAULT_NAME_TEMPLATE = "{site} · {group} · {rate}"
 
 /** Recover a legacy group rate only when the card still has its generated name. */
@@ -765,6 +785,7 @@ export function planNativeProviders({
         legacyId,
         keySlugs,
         name: targetCardName(nameTemplate, nameVars),
+        defaultName: targetCardName(DEFAULT_NAME_TEMPLATE, nameVars),
         nameVars,
         keys: members,
         fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
@@ -772,13 +793,15 @@ export function planNativeProviders({
     }
   } else if (mode === "site" && keys.length) {
     const fetchedModels = modelsByTarget instanceof Map ? modelsByTarget.get("site") : modelsByTarget?.site
+    const siteNameVars = { site: name, account: identity || "" }
     targetList.push({
       targetKey: "site",
       mode: "site",
       preferredId: baseId,
       legacyId: legacySiteId,
       keySlugs: null,
-      name: targetCardName(nameTemplate, { site: name, account: identity || "" }),
+      name: targetCardName(nameTemplate, siteNameVars),
+      defaultName: targetCardName(DEFAULT_NAME_TEMPLATE, siteNameVars),
       keys,
       fetchedModels: Array.isArray(fetchedModels) ? fetchedModels : null,
     })
@@ -788,6 +811,7 @@ export function planNativeProviders({
   const nextKnownGroups = {}
   const nextTopUpRates = {}
   const managedRates = {}
+  const managedNames = {}
   let nextKnownSite = ""
   const picture = inlineIcon(icon)
   let addedNative = false
@@ -819,15 +843,15 @@ export function planNativeProviders({
 
     if (isNew) {
       const id = pickAvailableId(target.preferredId, data.providers, removedProviders)
-      const title = target.name.slice(0, 120)
-      const duplicateName = data.providers.some((item) => item && !removedProviders.has(item) && item.name === title)
+      const generatedName = resolveGeneratedCardName(target.name, identity, data.providers, removedProviders)
       provider = {
-        id, name: duplicateName ? `${title} · ${identity}`.slice(0, 160) : title,
+        id, name: generatedName,
         website: site, baseAPI,
         ...(siteType !== "newapi" ? { balanceURL: nativeBalanceUrl(site) } : {}),
         // Magpie only infers the balance field for an unprefixed Sub2API URL.
         ...(siteType !== "newapi" && new URL(site).pathname !== "/" ? { balancePath: "$remaining" } : {}),
       }
+      managedNames[provider.id] = provider.name
       if (picture) provider.icon = `file:${picture.name}`
       for (const key of target.keys) {
         for (const proto of keyProtocols(key)) provider[proto] ||= site + ENDPOINTS[proto]
@@ -863,11 +887,19 @@ export function planNativeProviders({
         provider.icon = `file:${picture.name}`
         addedNative = true
       }
-      const changedNamedRate = legacyGroupRate != null && old.name !== target.name
-      if ((applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")) || changedNamedRate) {
-        const title = target.name.slice(0, 120)
-        const duplicateName = data.providers.some((item) => item && item !== provider && !removedProviders.has(item) && item.name === title)
-        provider.name = duplicateName ? `${title} · ${identity}`.slice(0, 160) : title
+      const currentName = typeof provider.name === "string" ? provider.name : ""
+      const previousManagedName = knownCards?.managedNames?.[old.id] ?? knownCards?.managedNames?.[record.matchedId]
+      const desiredName = resolveGeneratedCardName(target.name, identity, data.providers, removedProviders, provider)
+      const nameIsManaged = previousManagedName != null
+        ? (!currentName || currentName === previousManagedName)
+        : isLegacyGeneratedName(currentName, desiredName, target.defaultName, identity, legacyGroupRate)
+      const forceTemplateRename = applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")
+      if (nameIsManaged || forceTemplateRename) {
+        provider.name = desiredName
+        managedNames[provider.id] = provider.name
+      } else if (previousManagedName) {
+        // Keep the last plugin-written name so future syncs still recognize the manual rename without rewriting auth.
+        managedNames[provider.id] = previousManagedName
       }
       replaceKeys(provider, target.keys)
       const previousManagedRate = knownCards?.topUpRates?.[old.id] ?? knownCards?.topUpRates?.[record.matchedId]
@@ -929,6 +961,8 @@ export function planNativeProviders({
       if (priorRates) managedRates[provider.id] = priorRates
       const managedRate = knownCards?.topUpRates?.[provider.id] ?? knownCards?.topUpRates?.[record.matchedId]
       if (managedRate > 0) nextTopUpRates[provider.id] = managedRate
+      const managedName = knownCards?.managedNames?.[provider.id] ?? knownCards?.managedNames?.[record.matchedId]
+      if (managedName) managedNames[provider.id] = managedName
       if (previousMode === "site" && !nextKnownSite) nextKnownSite = provider.id
       else if (previousMode === "group" && record.groupKey) nextKnownGroups[record.groupKey] = provider.id
       if (previousMode !== mode || (!provider.key && !provider.keys?.length)) continue
@@ -971,6 +1005,7 @@ export function planNativeProviders({
         for (const flag of ["hidden", "quiet", "tucked", "forgot", "off"]) delete stored[flag]
         if (JSON.stringify(stored) !== prev) settingsChanged = true
       }
+      const previousManagedName = knownCards?.managedNames?.[id]
       if (isNewCompanion) {
         const nextEntry = stored ? { ...stored } : { id }
         if (companionName) nextEntry.name = companionName
@@ -983,10 +1018,21 @@ export function planNativeProviders({
           Object.assign(stored, nextEntry)
           settingsChanged = true
         }
+        if (stored?.name && companionName && stored.name === companionName) {
+          managedNames[id] = stored.name
+        }
       } else if (stored) {
         const prev = JSON.stringify(stored)
-        if (companionName && (!stored.name || (applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")))) {
+        const currentName = typeof stored.name === "string" ? stored.name : ""
+        const nameIsManaged = previousManagedName != null
+          ? (!currentName || currentName === previousManagedName)
+          : (!currentName || currentName === companionName)
+        const forceTemplateRename = applyConfig && resolvedConfig.explicitKeys.has("nameTemplate")
+        if (companionName && (nameIsManaged || forceTemplateRename)) {
           stored.name = companionName
+          managedNames[id] = stored.name
+        } else if (previousManagedName) {
+          managedNames[id] = previousManagedName
         }
         if (applyConfig && resolvedConfig.explicitKeys.has("unlisted")) {
           if (resolvedConfig.effective.unlisted === true) stored.unlisted = true
@@ -1041,6 +1087,7 @@ export function planNativeProviders({
   if (Object.keys(nextKnownGroups).length) nativeCards.groups = nextKnownGroups
   if (Object.keys(nextTopUpRates).length) nativeCards.topUpRates = nextTopUpRates
   if (Object.keys(managedRates).length) nativeCards.managedRates = managedRates
+  if (Object.keys(managedNames).length) nativeCards.managedNames = managedNames
   const imageSettings = planImageSettings(configDir, imageTargets, changes, nativeCards)
 
   return {

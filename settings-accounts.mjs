@@ -131,6 +131,7 @@ export function createAccountSettings({
     const groups = {}
     const topUpRates = {}
     const managedRates = {}
+    const managedNames = {}
     const imageModels = {}
     const geminiImageGroups = new Set()
     let geminiImagePlugin = ""
@@ -150,6 +151,11 @@ export function createAccountSettings({
         }
       }
       Object.assign(managedRates, saved.managedRates)
+      if (saved.managedNames && typeof saved.managedNames === "object") {
+        for (const [id, cardName] of Object.entries(saved.managedNames)) {
+          if (typeof cardName === "string" && cardName) managedNames[id] = cardName
+        }
+      }
       for (const [id, models] of Object.entries(saved.imageModels ?? {})) {
         if (Array.isArray(models)) imageModels[id] = models.filter((model) => typeof model === "string" && model)
       }
@@ -166,6 +172,7 @@ export function createAccountSettings({
       ...(Object.keys(groups).length ? { groups } : {}),
       ...(Object.keys(topUpRates).length ? { topUpRates } : {}),
       ...(Object.keys(managedRates).length ? { managedRates } : {}),
+      ...(Object.keys(managedNames).length ? { managedNames } : {}),
       ...(Object.keys(imageModels).length ? { imageModels } : {}),
       ...(geminiImageGroups.size ? { geminiImageGroups: [...geminiImageGroups].sort() } : {}),
       ...(geminiImagePlugin ? { geminiImagePlugin } : {}),
@@ -1076,8 +1083,10 @@ export function createAccountSettings({
     return {
       plan, changes: plan.changes, references: referencesFor(dir, plan),
       account: id, slotId: slot?.site ? slot.id : "", label: formatAccountLabel(email, site, siteName),
-      // Legacy cards may need only a session write to establish their automatic rate history.
-      saveSession: !source || !isDeepStrictEqual(knownCards?.managedRates, plan.nativeCards.managedRates),
+      // Legacy cards may need only a session write to establish their automatic rate/name history.
+      saveSession: !source ||
+        !isDeepStrictEqual(knownCards?.managedRates, plan.nativeCards.managedRates) ||
+        !isDeepStrictEqual(knownCards?.managedNames, plan.nativeCards.managedNames),
       ...(shouldApplyConfig ? { applyConfig: true } : {}),
       ...(autoTopUpRate ? { autoTopUpRate } : {}),
       ...(companion ? { companion: { key: companion.key, auth: companion.auth, changed: companion.changed } } : {}),

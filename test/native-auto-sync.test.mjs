@@ -111,7 +111,8 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   await timers.shift().run()
   assert.equal(providers().find((p) => p.id === "sub2api-auto-9").key, "")
 
-  // The next scheduled pass must preserve manual card config edits even when global nativeDefaults are set.
+  // The next scheduled pass must preserve manual card config edits (including custom names)
+  // while automatically updating unmodified card names when upstream groups or templates change.
   const edited = JSON.parse(fs.readFileSync(providersFile, "utf8"))
   const card1 = edited.providers.find((p) => p.id === "sub2api-auto-1")
   card1.name = "My models"
@@ -125,6 +126,9 @@ test("a native auto-sync updates opted-in cards without a page session and retai
     autoSyncIntervalMinutes: 25,
     nativeDefaults: { nameTemplate: "[{site}] {group}", modelSelection: "best", contexts: "*=128k", routing: "rotate" },
   })
+  const renamedGroup2Key = key(9, 2)
+  renamedGroup2Key.group.name = "Group 2 Pro"
+  items = [key(1, 1), key(7, 1), renamedGroup2Key]
   for (const item of items) item.group.rate_multiplier = 1.5
   await timers.pop().run()
   const repriced = providers().find((p) => p.id === "sub2api-auto-1")
@@ -134,6 +138,9 @@ test("a native auto-sync updates opted-in cards without a page session and retai
   assert.equal(repriced.bestInFamily, undefined)
   assert.deepEqual(repriced.contexts, { "custom-only": 512_000 })
   assert.equal(repriced.routing, "fast")
+  const autoRenamed = providers().find((p) => p.id === "sub2api-auto-9")
+  assert.equal(autoRenamed.name, "[auto.example.test] Group 2 Pro")
+  assert.equal(autoRenamed.bestInFamily, undefined)
 
   const requestsBeforeDisable = requestedSites.length
   await Sub2APIPlugin(input, options)
